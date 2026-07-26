@@ -106,6 +106,22 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 #invite-dlg button{padding:10px 16px;border-radius:12px;border:none;font-size:13px;cursor:pointer}
 #invite-dlg .primary{background:var(--accent);color:#0f1419;font-weight:600}
 #invite-dlg .secondary{background:#1e293b;color:var(--txt)}
+/* ── 文件传输进度条（v2.2） ── */
+#progress-bar{position:absolute;bottom:60px;left:0;right:0;height:36px;background:var(--panel);border-top:1px solid #334155;display:flex;align-items:center;padding:0 12px;gap:10px;z-index:20;transition:opacity .3s}
+#progress-bar.hidden{opacity:0;pointer-events:none}
+#progress-bar .progress-inner{height:6px;background:var(--me);border-radius:3px;transition:width .3s ease;min-width:4px}
+#progress-bar .progress-label{font-size:12px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ── 定时面板（v2.2） ── */
+#schedule-overlay{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:90;display:none;align-items:center;justify-content:center}
+#schedule-dlg{width:min(420px,90%);background:var(--panel);border:1px solid #334155;border-radius:20px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.5);max-height:80vh;overflow-y:auto}
+#schedule-dlg h3{font-size:17px;margin-bottom:16px}
+.sched-row{display:flex;gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
+.sched-row input,.sched-row select{flex:1;min-width:80px;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:var(--bg);color:var(--txt);font-size:13px;outline:none}
+.sched-row input:focus{border-color:var(--accent)}
+.sched-row button{padding:8px 16px;border-radius:10px;border:none;background:var(--accent);color:#0f1419;font-weight:600;font-size:13px;cursor:pointer}
+.sched-item{display:flex;align-items:center;justify-content:space-between;padding:8px 6px;border-bottom:1px solid #1e293b;font-size:13px}
+.sched-item .icon-btn{background:none;border:none;font-size:14px;cursor:pointer;padding:4px;color:var(--muted)}
+.sched-item .icon-btn:hover{color:var(--err)}
 /* ── 连接面板分区 ── */
 .conn-section{margin-bottom:10px}
 .conn-section-label{font-size:12px;font-weight:600;color:var(--txt);margin-bottom:6px}
@@ -131,6 +147,7 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
     <div class="actions">
       <button class="text-btn accent" onclick="showInviteDlg()" title="点这里 → 复制邀请文本 → 发给好友，对方粘贴即可连通">✉️ 邀请</button>
       <button class="text-btn" onclick="toggleConnPanel()" title="连接管理">🔗 连接</button>
+      <button class="text-btn" onclick="showScheduleDlg()" title="定时消息">⏰</button>
       <button class="icon-btn" onclick="doReconnect()" title="重新搜索附近的设备和已配对伙伴">📡</button>
       <button class="icon-btn" onclick="showGuide()" title="新手引导">❓</button>
     </div>
@@ -178,6 +195,9 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
   </div>
 
   <main id="chat"></main>
+
+  <!-- v2.2: 文件传输进度条 -->
+  <div id="progress-bar" class="hidden"></div>
 
   <div id="inbox-list"></div>
 
@@ -345,13 +365,16 @@ function markConn(ok){
 function pk(p){return p.node_id||(p.ip+':'+p.tcp_port)}
 function renderChips(){
   const c=document.getElementById('chips');
-  c.innerHTML=PEERS.map(p=>{
+  // 先加入「📢 小组」chip
+  let html='<div class="chip'+(TARGET==='__group__'?' sel':'')+'" onclick="pickGroup()" title="群聊广播（发消息给所有在线设备）"><span class="dot"></span>📢 小组</div>';
+  c.innerHTML=html+PEERS.map(p=>{
     const k=pk(p),name=ALIASES[k]||p.device,sel=k===TARGET?' sel':'';
     const via=isLanPeer(p)?'':' · 远程';
     return '<div class="chip'+sel+'" onclick="pick(\''+k+'\')" title="点击选择聊天对象"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
   }).join('');
 }
 function pick(k){TARGET=k;renderChips();}
+function pickGroup(){TARGET='__group__';renderChips();}
 
 // ═══════════ 连接操作 ═══════════
 function doManualConnect(){
@@ -417,10 +440,29 @@ function doManualConnectByIP(ip){
 function doSend(){
   const el=document.getElementById('msg-input'),t=el.value.trim();
   if(!t)return;
-  const target=PEERS.find(p=>pk(p)===TARGET)||PEERS[0];
-  if(!target)return sysMsg('还没有伙伴在线，没法发消息');
   el.value='';el.style.height='auto';
   const msgId='m_'+Date.now()+'_'+Math.random().toString(36).slice(2,7);
+  
+  // v2.2 群聊广播
+  if(TARGET==='__group__'){
+    bubble('me','📢 '+escapeHtml(t)+'<span class="pending" id="p-'+msgId+'">·</span>');
+    api('/api/broadcast',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})})
+      .then(d=>{
+        const span=document.getElementById('p-'+msgId);
+        if(span){span.textContent='✓';if(span.parentElement)span.parentElement.title='已广播给 '+d.count+' 台设备';}
+        if(d.error)sysMsg('❌ '+d.error);
+      })
+      .catch(()=>{
+        const span=document.getElementById('p-'+msgId);
+        if(span){span.textContent='';span.className='fail';span.textContent='未送达';}
+        sysMsg('广播发送失败');
+      });
+    return;
+  }
+  
+  // 一对一消息
+  const target=PEERS.find(p=>pk(p)===TARGET)||PEERS[0];
+  if(!target)return sysMsg('还没有伙伴在线，没法发消息');
   bubble('me',escapeHtml(t)+'<span class="pending" id="p-'+msgId+'">·</span>');
   api('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,to:curTarget()})})
     .then(d=>{
@@ -434,7 +476,11 @@ function doSend(){
       sysMsg('发送失败，对方还在吗？');
     });
 }
-function curTarget(){return PEERS.find(p=>pk(p)===TARGET)?pk(TARGET):'';}
+function curTarget(){
+  if(TARGET==='__group__') return '';
+  const p=PEERS.find(p=>pk(p)===TARGET);
+  return p?pk(p):'';
+}
 
 // ═══════════ 文件发送 ═══════════
 // 原生窗口拖放入口（wry 注入）：拿到真实路径，文件夹自动 tar、大文件零拷贝，
@@ -549,6 +595,8 @@ function sysMsg(t){
   const es=new EventSource('/events?token='+encodeURIComponent(TOKEN));
   const J=e=>{try{return JSON.parse(e.data)}catch(_){return null}};
   const openChat=()=>{document.getElementById('empty-state').classList.add('hidden');chat().style.display='flex';};
+  es.addEventListener('group_message',e=>{const d=J(e);if(!d)return;
+    openChat();bubble('peer','📢 '+escapeHtml(d.text||''),d.from||' 群聊 ·');});
   es.addEventListener('message',e=>{const d=J(e);if(!d)return;
     openChat();bubble('peer','💬 '+escapeHtml(d.text||''),d.from||'');});
   es.addEventListener('new_file',e=>{const d=J(e);if(!d)return;
@@ -557,13 +605,70 @@ function sysMsg(t){
     if(d.online)sysMsg('✅ '+(d.device||'伙伴')+' 上线了');
     fetchInfo();});
   es.addEventListener('progress',e=>{const d=J(e);if(!d)return;
-    if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));});
+    if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));
+    else if(d.percent!==undefined)sProgress(d.filename||'',d.percent);});
   es.addEventListener('identity_conflict',e=>{const d=J(e);if(!d)return;
     if(ID_CONFLICT)return; // 已提示过，不刷屏
     ID_CONFLICT=true;
     sysMsg('⚠️ 检测到另一台设备与本机身份重复（安装包被整包复制导致）。点右上角 ♻️ 一键修复，然后重启 ARLink');});
   es.onerror=()=>{};
 })();
+
+// ═══════════ 文件传输进度条 ═══════════
+let progressTimer=null;
+function sProgress(name,pct){
+  const el=document.getElementById('progress-bar');
+  if(!el)return;
+  el.classList.remove('hidden');
+  el.innerHTML='<div class="progress-inner" style="width:'+pct+'%"></div><span class="progress-label">📤 '+escapeHtml(name||'文件')+' '+pct+'%</span>';
+  clearTimeout(progressTimer);
+  if(pct>=100)progressTimer=setTimeout(()=>el.classList.add('hidden'),3000);
+}
+
+// ═══════════ 定时消息 ═══════════
+function showScheduleDlg(){
+  const o=document.getElementById('schedule-overlay');
+  if(o)o.style.display='flex';
+  refreshScheduleList();
+}
+function closeScheduleDlg(ev){
+  if(ev&&ev.target!==ev.currentTarget)return;
+  document.getElementById('schedule-overlay').style.display='none';
+}
+async function addSchedule(){
+  const at=document.getElementById('sched-at').value;
+  const text=document.getElementById('sched-text').value.trim();
+  const repeat=document.getElementById('sched-repeat').value;
+  if(!at||!text)return sysMsg('⏰ 请填写时间和消息内容');
+  // 目标：选中的对端，没有则发空（表示发给第一个在线对端）
+  const to=TARGET==='__group__'?'':TARGET;
+  try{
+    const r=await api('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({at,to,text,repeat})});
+    if(r.scheduled)sysMsg('⏰ 定时消息已安排：'+at+' 发送');
+    else sysMsg('❌ 安排失败');
+    document.getElementById('sched-at').value='';
+    document.getElementById('sched-text').value='';
+    refreshScheduleList();
+  }catch(e){sysMsg('❌ 安排定时消息失败');}
+}
+async function deleteSchedule(id){
+  try{
+    await api('/api/schedule/'+id,{method:'DELETE'});
+    refreshScheduleList();
+  }catch(e){sysMsg('❌ 删除失败');}
+}
+async function refreshScheduleList(){
+  const el=document.getElementById('schedule-list');
+  if(!el)return;
+  try{
+    const d=await api('/api/schedule');
+    const tasks=d.tasks||[];
+    el.innerHTML=tasks.length?tasks.map(t=>
+      '<div class="sched-item"><span>⏰ '+escapeHtml(t.at)+' '+escapeHtml(t.text)+' ('+(t.repeat==='Daily'?'每天':'一次')+')</span>'+
+      '<button class="icon-btn" onclick="deleteSchedule(\''+escapeHtml(t.id)+'\')" title="删除">🗑️</button></div>'
+    ).join(''):'<div style="color:var(--muted);padding:8px">暂无定时消息</div>';
+  }catch(e){el.innerHTML='<div style="color:var(--err)">加载失败</div>';}
+}
 
 // ═══════════ 拖拽上传 ═══════════
 let dragCounter=0;
@@ -576,5 +681,31 @@ document.addEventListener('drop',e=>{e.preventDefault();dragCounter=0;document.g
 setInterval(fetchInfo,8000);
 startInboxPoll();
 </script>
+
+<!-- v2.2: 定时消息面板 -->
+<div id="schedule-overlay" onclick="closeScheduleDlg(event)">
+  <div id="schedule-dlg">
+    <h3>⏰ 定时消息</h3>
+    <div class="sched-row">
+      <input type="time" id="sched-at" title="发送时间">
+      <select id="sched-repeat">
+        <option value="once">一次</option>
+        <option value="daily">每天</option>
+      </select>
+    </div>
+    <div class="sched-row">
+      <input type="text" id="sched-text" placeholder="消息内容…" onkeydown="if(event.key==='Enter')addSchedule()">
+      <button onclick="addSchedule()">添加</button>
+    </div>
+    <div style="margin-top:12px;border-top:1px solid #1e293b;padding-top:10px">
+      <strong style="font-size:13px;color:var(--muted)">已安排的任务</strong>
+      <div id="schedule-list" style="margin-top:8px"></div>
+    </div>
+    <div style="text-align:right;margin-top:12px">
+      <button class="secondary" style="padding:8px 16px;border-radius:10px;border:none;font-size:13px;background:#1e293b;color:var(--txt);cursor:pointer" onclick="closeScheduleDlg()">关闭</button>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>
