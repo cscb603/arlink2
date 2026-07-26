@@ -164,15 +164,20 @@ pub fn load_or_create_secret(dir: &Path) -> Result<SecretKey> {
             let _ = std::fs::write(&machine_path, &my_machine);
             tracing::info!("[identity] 已为现有身份补写机器指纹绑定");
         } else if stored_machine.trim() != my_machine {
-            // key 是克隆来的 → 重生（业界惯例：Syncthing 删 cert 重生 / Tailscale 删 state 重生）
+            // v2.1.1：不再自动换身份（上次 Phase A 自动换身份导致家庭跨网断连），
+            // 仅报 warning 并交由用户手动点 ♻️ 重置。撞车检测仍在 discover.rs 运行。
             tracing::warn!(
-                "[identity] 机器指纹不匹配（key 疑似整盘克隆自另一台机器），自动重生新身份。\
-                 stored={} current={}",
+                "[identity] ⚠️ 机器指纹不匹配（key 疑似整盘克隆自另一台机器），\
+                 已安排发送通知。如需更换请点♻️重置。 stored={} current={}",
                 stored_machine.trim(),
                 my_machine
             );
-            // fallthrough 到下方重生逻辑
-            return regen_secret(&path, &machine_path, &my_machine);
+            // 更新指纹为本机，避免每次启动重复警告
+            let _ = std::fs::write(&machine_path, &my_machine);
+            // 不 regen，直接返回现有密钥（clone key 仍能正常工作，仅身份撞车需手动处理）
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&bytes);
+            return Ok(SecretKey::from_bytes(&arr));
         }
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&bytes);
@@ -246,17 +251,18 @@ impl ProtocolHandler for MsgHandler {
 
         match env.kind {
             MsgType::Hello | MsgType::Ping => {
-                // v2.0 跨网对称发现：对端主动经 iroh 发 Hello（如启动复连 / 重连），
-                // 本机回 Ack(带本机 NodeId) 并把**发起端**登记为在线对端，
-                // 使「A 连 B」后 B 侧也立刻在 UI 看到 A（满足 P0 双向发现）。
+                // v2.1.1 双路 PEX：消化对端 Hello 捎带的设备圈 + 本机地址簿捎回 Ack
+                crate::discover::learn_pex(state, &env.extra).await;
                 let mut ack =
                     Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
                 ack.node_id = Some(state.iroh.node_id().to_string());
+                // PEX：本机地址簿捎给对端
+                let remote_id = remote.to_string();
+                ack.extra = Some(serde_json::json!({"pex": crate::discover::pex_list(state, &remote_id).await}));
                 write_frame(&mut send, &ack, &[])
                     .await
                     .map_err(|e| AcceptError::from_boxed(e.into()))?;
                 send.finish()?;
-                // 发起端登记已在上方统一 upsert 完成（所有过鉴权帧一视同仁）。
             }
             MsgType::Message => {
                 let text = env.text.clone().unwrap_or_default();

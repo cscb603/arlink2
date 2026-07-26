@@ -101,12 +101,12 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | GET  | `/api/network/speed` | 实时网速快照 | — |
 | GET  | `/api/snapshot` | 采集本机系统快照 | — |
 | POST | `/api/snapshot/push` | 主动推送快照给对端 | `to` |
-| POST | `/api/connect` | 连接：IP 直连 或 配对码跨网 | `ip`/`tcp_port`/`api_port` 或 `pair_code` |
+| POST | `/api/connect` | 连接：IP 直连 或 配对码 或 邀请文本（自动识别。64 位 hex 直接握手，短配对码查地址簿，整段邀请文本自动提取 node_id） | `pair_code`（接受短码/完整邀请文本）或 `ip`/`tcp_port`/`api_port` |
 | GET  | `/api/token` | Token 摘要（不泄露明文） | — |
 | POST | `/api/reconnect` | 重连所有离线设备 | — |
 | POST | `/api/scan` | 扫描局域网 /24 发现设备 | — |
 | POST | `/api/cleanup` | 清理收件箱 | `days=30` 或 `all=true` |
-| POST | `/api/reset` | 一键重置：清空所有已知设备 + `known_peers.json`，重新发现真实设备 | `identity=1`（可选）：同时安排下次启动更换本机 iroh 身份（修复整包复制导致的两机 node_id 撞车）|
+| POST | `/api/reset` | 温和重置：清幽灵假节点，保留真实设备的地址簿（跨网地址簿和配对码不受影响） | `identity=1`（可选）：同时安排下次启动更换本机身份（修复整包复制导致的两机 node_id 撞车）|
 | GET/POST | `/api/aliases` | 获取 / 设置设备别名（存 `aliases.json`） | POST 体为 key→别名 映射 |
 | POST | `/api/reveal` | 在文件管理器定位文件（仅限 ARLink 数据目录内） | `path` |
 | GET  | `/api/inbox/file/:msg_id` | 取收件箱文件字节（图片内联显示） | `msg_id` |

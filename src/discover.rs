@@ -589,10 +589,130 @@ pub async fn mark_peer_offline(state: &Arc<AppState>, node_id: &str) {
 /// 关键设计：跨网时 mDNS 广播不可达，因此 pairing_code 必须能从持久化记录中
 /// 反查到 NodeId。首次同网配对成功后 known_peers.json 会保存 pairing_code，
 /// 之后跨网仅凭暗号即可复连。若完全找不到，则给出明确原因和解决办法。
+/// PEX（设备圈自动互相介绍，v2.1.1）：把本机地址簿里「有 NodeId 且 token 匹配」
+/// 的设备打包成 JSON 列表，随 Hello/Ack 的 extra 捎带给对端。
+/// 对端学到陌生设备后登记为离线占位，auto_reconnect 会自动经中继握手 →
+/// 圈内任何两台连过一次，第三台/第五台无需任何输入即可全网互认。
+pub async fn pex_list(state: &Arc<AppState>, exclude_node_id: &str) -> serde_json::Value {
+    let peers = state.peers.read().await;
+    let list: Vec<serde_json::Value> = peers
+        .values()
+        .filter(|p| {
+            !p.node_id.is_empty()
+                && p.token_ok
+                && p.node_id != exclude_node_id
+                && p.node_id != state.iroh.node_id()
+        })
+        .map(|p| {
+            serde_json::json!({
+                "device": p.device,
+                "node_id": p.node_id,
+                "pairing_code": p.pairing_code,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(list)
+}
+
+/// 消化对端捎带的 PEX 列表：陌生设备登记为离线占位并持久化。
+/// 返回新学到的设备数。真实性由后续 iroh 握手保证（Ack 校验 token_hash），
+/// 这里只登记线索，不直接标在线。
+pub async fn learn_pex(state: &Arc<AppState>, extra: &Option<serde_json::Value>) -> usize {
+    let Some(list) = extra.as_ref().and_then(|e| e.get("pex")).and_then(|v| v.as_array()) else {
+        return 0;
+    };
+    let my_id = state.iroh.node_id().to_string();
+    let mut learned = 0usize;
+    {
+        let mut peers = state.peers.write().await;
+        for item in list {
+            let nid = item.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
+            if nid.len() != 64 || nid == my_id {
+                continue;
+            }
+            if peers.values().any(|p| p.node_id == nid) {
+                continue; // 已认识
+            }
+            let device = item.get("device").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let pairing_code = item
+                .get("pairing_code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            peers.insert(
+                nid.to_string(),
+                PeerInfo {
+                    device,
+                    hostname: String::new(),
+                    ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                    tcp_port: 0,
+                    api_port: 0,
+                    node_id: nid.to_string(),
+                    pairing_code,
+                    token_hash: state.token_hash.clone(),
+                    token_ok: true,
+                    online: false,
+                    last_seen: 0,
+                },
+            );
+            learned += 1;
+        }
+    }
+    if learned > 0 {
+        save_known_peers(state).await;
+        tracing::info!("[pex] 从对端学到 {learned} 个新设备（将自动尝试中继握手）");
+    }
+    learned
+}
+
+/// 从任意粘贴文本中提取 64 位 hex NodeId（邀请码内嵌的完整身份码）。
+/// 容忍用户粘贴整段邀请文案 / 前后带别的字符，只认连续 64 个 hex。
+fn extract_node_id(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut len = 0usize;
+    for (i, b) in bytes.iter().enumerate() {
+        if b.is_ascii_hexdigit() {
+            if len == 0 {
+                start = i;
+            }
+            len += 1;
+            if len == 64 {
+                // 确认后一个字符不是 hex（避免截取更长 hash 的一段）
+                let next_is_hex = bytes.get(i + 1).is_some_and(|c| c.is_ascii_hexdigit());
+                if !next_is_hex {
+                    return Some(text[start..start + 64].to_ascii_lowercase());
+                }
+                // 更长的 hex 串：跳过这一整段
+                len = 65;
+            }
+        } else {
+            len = 0;
+        }
+    }
+    None
+}
+
 pub async fn connect_by_pair_code(state: &Arc<AppState>, code: &str) -> Result<PeerInfo> {
     let trimmed = code.trim();
     if trimmed.is_empty() {
         anyhow::bail!("暗号不能为空");
+    }
+
+    // 0) 邀请码直连（v2.1.1）：输入中若含 64 位 hex NodeId（「📋 复制邀请码」
+    //    产生的整段文本粘贴进来即可，无需用户手抄），直接凭 NodeId 经中继握手。
+    //    这是「两台从没同网见过面的电脑」唯一的首连通路（Syncthing 设备 ID 同款惯例）。
+    if let Some(nid) = extract_node_id(trimmed) {
+        if nid == *state.iroh.node_id() {
+            anyhow::bail!("这是本机自己的邀请码，请粘贴对方的");
+        }
+        iroh_handshake(state, &nid).await?;
+        let peers = state.peers.read().await;
+        return peers
+            .values()
+            .find(|p| p.node_id == nid)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("握手后未找到设备记录"));
     }
 
     // 1) 先在当前内存 peers 表中找
@@ -730,6 +850,8 @@ pub async fn iroh_handshake(state: &Arc<AppState>, node_id_str: &str) -> Result<
     let (mut send, mut recv) = conn.open_bi().await.context("iroh open_bi 失败")?;
     let mut hello = Envelope::control(MsgType::Hello, &state.device, "peer", &state.token_hash);
     hello.node_id = Some(state.iroh.node_id().to_string());
+    // PEX：随 Hello 捎带本机地址簿，让对端认识圈内其他设备
+    hello.extra = Some(serde_json::json!({"pex": pex_list(state, node_id_str).await}));
     write_frame(&mut send, &hello, &[]).await?;
     send.finish().context("iroh send.finish 失败")?;
     let (ack, _) = read_frame(&mut recv)
@@ -741,6 +863,8 @@ pub async fn iroh_handshake(state: &Arc<AppState>, node_id_str: &str) -> Result<
     // 以连接握手得到的 remote_id 为可信 NodeId（防对端在帧内伪造 node_id）
     let trusted = conn.remote_id().to_string();
     upsert_peer_online(state, &trusted, &ack.from, true).await;
+    // PEX：消化对端 Ack 捎带的设备圈名单
+    learn_pex(state, &ack.extra).await;
     // 握手成功即持久化（确保 pairing_code/NodeId 关系落地，跨网复连可用）
     save_known_peers(state).await;
     tracing::info!(
@@ -860,17 +984,51 @@ pub async fn save_known_peers(state: &Arc<AppState>) {
 /// 点 ♻️ 重置即彻底遗忘所有旧记忆，mDNS/iroh 随后自动重新发现真实在线设备。
 /// 返回清除的对端数量。
 pub async fn reset_known_peers(state: &Arc<AppState>) -> usize {
-    // 1) 清空内存 peers 表（仅存对端，不含自己；清空不影响本机身份）
+    reset_peers_impl(state, false).await
+}
+
+/// v2.1.1 重置分两档（修复「重置误清地址簿 → 跨网配对码全部失效」回归）：
+/// - 默认（`full=false`）：**只清幽灵**（无 node_id / token 不匹配的假节点），
+///   真实设备（有 node_id 且 token_ok）仅置离线保留在地址簿——配对码/跨网复连不受影响。
+/// - `full=true`：彻底遗忘所有设备（旧行为），仅在用户明确选择时使用，
+///   且清空前自动备份 known_peers.json（带时间戳），可救回。
+pub async fn reset_peers_impl(state: &Arc<AppState>, full: bool) -> usize {
+    let path = state.dirs.root.join("known_peers.json");
+    if full {
+        // 全清前先备份（本次家庭跨网回归的教训：地址簿是跨网连接的命根子）
+        if let Ok(data) = tokio::fs::read_to_string(&path).await
+            && data.trim() != "[]"
+            && !data.trim().is_empty()
+        {
+            let bak = state.dirs.root.join(format!(
+                "known_peers.json.bak.{}",
+                chrono::Local::now().format("%Y%m%d_%H%M%S")
+            ));
+            let _ = tokio::fs::write(&bak, &data).await;
+        }
+        let cleared = {
+            let mut lock = state.peers.write().await;
+            let n = lock.len();
+            lock.clear();
+            n
+        };
+        let _ = tokio::fs::write(&path, "[]\n").await;
+        tracing::info!("重置(全清)：清空 {} 个已知对端 + known_peers.json（已备份）", cleared);
+        return cleared;
+    }
+    // 温和重置：只清幽灵，保留真实设备（置离线，随后 auto_reconnect 自动复连）
     let cleared = {
         let mut lock = state.peers.write().await;
-        let n = lock.len();
-        lock.clear();
-        n
+        let before = lock.len();
+        lock.retain(|_, p| !p.node_id.is_empty() && p.token_ok);
+        for p in lock.values_mut() {
+            p.online = false;
+        }
+        before - lock.len()
     };
-    // 2) 清空持久化 known_peers.json（下次启动也不再无脑复连死节点）
-    let path = state.dirs.root.join("known_peers.json");
-    let _ = tokio::fs::write(&path, "[]\n").await;
-    tracing::info!("重置连接：清空 {} 个已知对端 + known_peers.json", cleared);
+    // 持久化保留下来的真实设备（覆盖掉文件里的幽灵条目）
+    save_known_peers(state).await;
+    tracing::info!("重置(温和)：清掉 {} 个幽灵节点，真实设备保留在地址簿并将自动复连", cleared);
     cleared
 }
 

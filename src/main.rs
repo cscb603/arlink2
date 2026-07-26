@@ -295,7 +295,7 @@ fn main() -> error::Result<()> {
                     });
                 });
                 // 主线程秒弹窗口——boot HTML 内置轮询，服务就绪后自动跳转
-                run_window_show(&pre_code, api_port, &token, tcp_port)?;
+                run_window_show(&pre_code, api_port, &token, tcp_port, &node_id_str)?;
             }
         }
     }
@@ -590,9 +590,9 @@ display:flex;flex-direction:column;align-items:center;justify-content:center;gap
 <div class="t">正在唤醒 ARLink 伙伴…</div>
 <div class="c">你的暗号：__CODE__</div>
 <script>
-var PORT=__PORT__,TOKEN="__TOKEN__",CODE="__CODE__";
+var PORT=__PORT__,TOKEN="__TOKEN__",CODE="__CODE__",NODE_ID="__NODE_ID__";
 var U="http://127.0.0.1:"+PORT, tries=0;
-function go(){ location.replace(U+"/?token="+encodeURIComponent(TOKEN)+"&code="+encodeURIComponent(CODE)); }
+function go(){ location.replace(U+"/?token="+encodeURIComponent(TOKEN)+"&code="+encodeURIComponent(CODE)+"&node="+encodeURIComponent(NODE_ID)); }
 function ping(){
   tries++;
   if(tries>60){ document.querySelector(".t").textContent="启动超时，请重启 ARLink"; return; }
@@ -615,7 +615,7 @@ fn load_window_icon() -> Option<tao::window::Icon> {
     tao::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
-fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16) -> error::Result<()> {
+fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_id_str: &str) -> error::Result<()> {
     use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoop, EventLoopBuilder}, window::WindowBuilder};
     use wry::WebViewBuilder;
 
@@ -630,7 +630,8 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16) -> er
     let loader = LOADER_TEMPLATE
         .replace("__PORT__", &api_port.to_string())
         .replace("__TOKEN__", token)
-        .replace("__CODE__", code);
+        .replace("__CODE__", code)
+        .replace("__NODE_ID__", node_id_str);
     let event_loop: EventLoop<UserEvent> = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new().with_title("ARLink · 星TAP")
