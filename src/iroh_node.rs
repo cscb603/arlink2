@@ -18,13 +18,16 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result};
 use iroh::{
     Endpoint, EndpointId, SecretKey,
-    endpoint::{Connection, presets},
+    endpoint::presets,
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use serde_json::json;
 
 use crate::message::{Envelope, MsgType, read_frame, write_frame};
 use crate::state::{AppState, SseEvent};
+
+/// v2.2: 重导出 Connection 类型，供 peer.rs 多流接收使用。
+pub use iroh::endpoint::Connection;
 
 /// 全局 AppState 句柄：`IrohNode` 在 `AppState` 之前构造（见 `main::bootstrap` 鸡生蛋），
 /// 故 ALPN handler 无法在 `bind()` 时持有 `Arc<AppState>`。改由 `bootstrap` 构造完
@@ -375,8 +378,8 @@ impl ProtocolHandler for FileHandler {
                     .map_err(|e| AcceptError::from_boxed(e.into()))?;
             }
             MsgType::ProbeResume | MsgType::File => {
-                // 交由泛型接收逻辑：分片落盘 + 校验 + 合并 + 收件箱 + SSE + 断点续传。
-                crate::peer::recv_file_stream(state, &mut duplex, env, payload)
+                // v2.2: 多流文件接收（兼容并行和串行传输）
+                crate::peer::recv_file_iroh(state, &connection, &mut duplex, env, payload)
                     .await
                     .map_err(|e| AcceptError::from_boxed(e.into()))?;
             }

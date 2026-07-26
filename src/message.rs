@@ -54,6 +54,8 @@ pub enum MsgType {
     Hello,
     /// AI 双向双工通道帧（Phase 7，ALPN `arlink-ai`）：JSON 载荷放 `extra`。
     Ai,
+    /// v2.2: 并行流完成信号——某条文件传输流已写完全部分片。
+    StreamDone,
 }
 
 /// 流量管道级别（§2.1）。

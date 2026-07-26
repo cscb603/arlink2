@@ -12,6 +12,7 @@ use crate::netprobe::{self};
 use crate::pipe::TransferTask;
 use crate::state::{AppState, InboxEntry, PeerInfo, SseEvent};
 use anyhow::{Context, bail};
+use iroh::endpoint::Connection;
 use serde_json::json;
 use socket2::{SockRef, TcpKeepalive};
 use std::io::SeekFrom;
@@ -20,6 +21,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+
+/// v2.2: 大文件并行传输参数。
+/// 并行流数——固定 4，可由环境变量 `ARLINK_PARALLEL` 覆盖。
+const PARALLEL_STREAMS: usize = 4;
+/// 触发并行的最小文件字节（>256MB）。
+const PARALLEL_MIN_SIZE: u64 = 256 * 1024 * 1024;
 
 /// 建立 TCP 连接并设置 keepalive（Windows 下 NAT 保活特别重要）。
 ///
@@ -267,6 +274,146 @@ where
     }
 
     finish_recv(state, stream, &tmp_dir, &meta).await
+}
+
+/// v2.2: iroh 多流文件接收——同一连接上接受多条 QUIC 流的 File 分片。
+///
+/// 启动后台 acceptor 接收新流 + 读者任务，所有 File 帧汇集到同一 channel，
+/// 主循环独占写分片（recv_one），分片到齐后 merge。
+///
+/// 兼容串行传输（仅 stream 0 无其他流，后台 acceptor 在连接关闭后退出）。
+pub(crate) async fn recv_file_iroh(
+    state: &Arc<AppState>,
+    connection: &Connection,
+    stream0: &mut (impl AsyncRead + AsyncWrite + Unpin + Send),
+    first: Envelope,
+    first_payload: Vec<u8>,
+) -> Result<()> {
+    use tokio::sync::mpsc;
+
+    // ── 设置接收状态（同 recv_file_stream） ──
+    let (tmp_dir, mut meta, total, first_env, first_pl) = if first.kind == MsgType::ProbeResume {
+        let blake3 = first.blake3.clone().unwrap_or_default();
+        let root = state.dirs.tmp.clone();
+        let meta = match crate::resume::find_meta_by_blake3(&root, &blake3) {
+            Some(m) => m,
+            None => crate::resume::ResumeMeta {
+                msg_id: first.msg_id.clone(),
+                filename: first.filename.clone().unwrap_or_else(|| "unnamed".to_string()),
+                size: first.size,
+                total_chunks: first.total_chunks.max(1),
+                blake3: blake3.clone(),
+                from_device: first.from.clone(),
+                received_chunks: Vec::new(),
+                created_at: chrono::Utc::now().timestamp(),
+            },
+        };
+        let tmp_dir = state.dirs.tmp_for(&meta.msg_id);
+        tokio::fs::create_dir_all(&tmp_dir).await?;
+        let missing = if meta.is_complete() {
+            Vec::new()
+        } else {
+            meta.missing()
+        };
+        let mut reply = Envelope::control(MsgType::Need, &state.device, &first.from, &state.token_hash);
+        reply.msg_id = meta.msg_id.clone();
+        reply.blake3 = Some(blake3);
+        reply.missing = Some(missing.clone());
+        write_frame(stream0, &reply, &[]).await?;
+        if missing.is_empty() {
+            return finish_recv(state, stream0, &tmp_dir, &meta).await;
+        }
+        let (env, payload) = read_frame(stream0).await?;
+        if env.token_hash != state.token_hash { bail!("分片 Token 不匹配"); }
+        if env.kind != MsgType::File || env.msg_id != meta.msg_id { bail!("续传意外帧，期望文件分片"); }
+        let total = meta.total_chunks;
+        (tmp_dir, meta, total, env, payload)
+    } else {
+        let msg_id = first.msg_id.clone();
+        let total = first.total_chunks.max(1);
+        let tmp_dir = state.dirs.tmp_for(&msg_id);
+        tokio::fs::create_dir_all(&tmp_dir).await?;
+        let filename = first.filename.clone().unwrap_or_else(|| "unnamed".to_string());
+        let expected_hash = first.blake3.clone().unwrap_or_default();
+        let meta = match crate::resume::load_meta(&tmp_dir) {
+            Some(m) => m,
+            None => crate::resume::ResumeMeta {
+                msg_id: msg_id.clone(),
+                filename: filename.clone(),
+                size: first.size,
+                total_chunks: total,
+                blake3: expected_hash.clone(),
+                from_device: first.from.clone(),
+                received_chunks: Vec::new(),
+                created_at: chrono::Utc::now().timestamp(),
+            },
+        };
+        (tmp_dir, meta, total, first, first_payload)
+    };
+
+    // 首个分片
+    recv_one(&tmp_dir, &mut meta, &first_env, &first_pl).await?;
+    emit_progress(state, &meta.msg_id, meta.received_chunks.len() as u32, total, first_env.size);
+
+    // ── 后台：acceptor + 多流读者 ──
+    let (chunk_tx, mut chunk_rx) = mpsc::channel::<(Envelope, Vec<u8>)>(128);
+    let token_hash = state.token_hash.clone();
+
+    // 后台：acceptor + 每条新流的读者 task
+    let conn_clone = connection.clone();
+    let tx_new = chunk_tx.clone();
+    tokio::spawn(async move {
+        while let Ok((send, recv)) = conn_clone.accept_bi().await {
+            let mut duplex = tokio::io::join(recv, send);
+            let tx = tx_new.clone();
+            tokio::spawn(async move {
+                while let Ok((env, payload)) = read_frame(&mut duplex).await {
+                    if env.kind == MsgType::File {
+                        let _ = tx.send((env, payload)).await;
+                    } else {
+                        break; // StreamDone / 其他帧 → 流结束
+                    }
+                }
+            });
+        }
+    });
+    drop(chunk_tx); // 主循环持有 chunk_rx，此 drop 后 acceptor 发出所有帧后 channel 自然关闭
+
+    // ── 主循环：从 stream0 和 channel 读 ──
+    loop {
+        tokio::select! {
+            // stream 0 后续帧
+            result = read_frame(stream0) => {
+                match result {
+                    Ok((env, payload)) if env.kind == MsgType::File && env.msg_id == meta.msg_id => {
+                        if env.token_hash == token_hash {
+                            recv_one(&tmp_dir, &mut meta, &env, &payload).await?;
+                            emit_progress(state, &meta.msg_id, meta.received_chunks.len() as u32, total, env.size);
+                        }
+                    }
+                    Ok(_) => {} // StreamDone 或其他帧—忽略
+                    Err(_) => break,
+                }
+            }
+            // 其他流的分片
+            Some((env, payload)) = chunk_rx.recv() => {
+                if env.token_hash == token_hash && env.msg_id == meta.msg_id {
+                    recv_one(&tmp_dir, &mut meta, &env, &payload).await?;
+                    emit_progress(state, &meta.msg_id, meta.received_chunks.len() as u32, total, env.size);
+                }
+            }
+            // 所有 channel 关闭 + stream0 无更多数据 → 继续等 100ms 确认无新流
+            else => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+        if (meta.received_chunks.len() as u32) >= total {
+            break;
+        }
+    }
+
+    // 全部分片到齐
+    finish_recv(state, stream0, &tmp_dir, &meta).await
 }
 
 /// 合并分片、BLAKE3 校验、记去重、清理 tmp、更新收件箱索引、回 ACK / NACK。
@@ -624,77 +771,213 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     }
 
     let missing_total = missing.len() as u32;
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut buf = vec![0u8; CHUNK_SIZE];
     let start_all = Instant::now();
     let mut sent_bytes: u64 = 0;
 
-    for (done, &idx) in missing.iter().enumerate() {
-        file.seek(SeekFrom::Start(idx as u64 * CHUNK_SIZE as u64))
-            .await?;
-        let n = read_full(&mut file, &mut buf).await?;
-        let chunk = &buf[..n];
-        let payload = if compress {
-            message::zstd_compress(chunk)?
-        } else {
-            chunk.to_vec()
-        };
-        let env = Envelope {
-            msg_id: send_msg_id.clone(),
-            kind: MsgType::File,
-            pipe_level: PipeLevel::Send as u8,
-            from: state.device.clone(),
-            to: peer.device.clone(),
-            filename: Some(filename.clone()),
-            raw_filename: Some(raw_filename.clone()),
-            size,
-            chunk_idx: idx,
-            total_chunks: total,
+    // v2.2: 大文件并行分片传输（>256MB + 足够分片数）
+    // 所有并行流都走 conn.open_bi() 新建，不复用原有 stream。
+    // 原有 stream 保留用于 ProbeResume 握手和最终 Ack。
+    let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > PARALLEL_STREAMS;
+    if use_parallel {
+        let bins = split_into_bins(&missing, PARALLEL_STREAMS);
+        let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let done_env = Envelope {
+            msg_id: String::new(),
+            kind: MsgType::StreamDone,
+            pipe_level: 1,
+            from: String::new(),
+            to: String::new(),
+            filename: None,
+            raw_filename: None,
+            size: 0,
+            chunk_idx: 0,
+            total_chunks: 0,
             resume_offset: 0,
-            mime: Some(mime.clone()),
-            blake3: Some(file_hash.clone()),
-            compress,
+            mime: None,
+            blake3: None,
+            compress: false,
             missing: None,
-            token_hash: state.token_hash.clone(),
-            priority: 1,
-            timestamp: chrono::Utc::now().timestamp(),
+            token_hash: String::new(),
+            priority: 0,
+            timestamp: 0,
             text: None,
             extra: None,
             node_id: None,
         };
-        let t0 = Instant::now();
-        write_frame(&mut stream, &env, &payload).await?;
-        let dt = t0.elapsed().as_secs_f64();
-        record_speed(state, n as u64, dt).await;
-        sent_bytes += n as u64;
-        emit_progress(state, &msg_id, (done + 1) as u32, missing_total, size);
-    }
 
-    // 等待接收端最终 ACK / NACK
-    let (resp, _) = read_frame(&mut stream).await?;
-    match resp.kind {
-        MsgType::Ack => {
-            // 记入本机去重表（下次发同内容可探询跳过）
-            {
+        let mut handles = Vec::new();
+        for bin in &bins {
+            if bin.is_empty() {
+                continue;
+            }
+            let bin = bin.clone();
+            let conn_c = conn.clone();
+            let path_c = path.clone();
+            let send_msg_id_c = send_msg_id.clone();
+            let filename_c = filename.clone();
+            let raw_filename_c = raw_filename.clone();
+            let peer_c = peer.clone();
+            let mime_c = mime.clone();
+            let file_hash_c = file_hash.clone();
+            let sent_c = Arc::clone(&sent);
+            let compress_c = compress;
+            let done_env_c = done_env.clone();
+
+            handles.push(tokio::spawn(async move {
+                let (s, r) = conn_c
+                    .open_bi()
+                    .await
+                    .context("并行流 open_bi 失败")?;
+                let mut duplex = tokio::io::join(r, s);
+                let mut file = tokio::fs::File::open(&path_c)
+                    .await
+                    .context("并行流打开文件失败")?;
+                let mut buf = vec![0u8; CHUNK_SIZE];
+
+                for &idx in &bin {
+                    file.seek(SeekFrom::Start(idx as u64 * CHUNK_SIZE as u64))
+                        .await?;
+                    let n = read_full(&mut file, &mut buf).await?;
+                    let chunk = &buf[..n];
+                    let payload = if compress_c {
+                        message::zstd_compress(chunk)?
+                    } else {
+                        chunk.to_vec()
+                    };
+                    let env = Envelope {
+                        msg_id: send_msg_id_c.clone(),
+                        kind: MsgType::File,
+                        pipe_level: PipeLevel::Send as u8,
+                        from: String::new(),
+                        to: peer_c.device.clone(),
+                        filename: Some(filename_c.clone()),
+                        raw_filename: Some(raw_filename_c.clone()),
+                        size,
+                        chunk_idx: idx,
+                        total_chunks: total,
+                        resume_offset: 0,
+                        mime: Some(mime_c.clone()),
+                        blake3: Some(file_hash_c.clone()),
+                        compress: compress_c,
+                        missing: None,
+                        token_hash: String::new(),
+                        priority: 1,
+                        timestamp: chrono::Utc::now().timestamp(),
+                        text: None,
+                        extra: None,
+                        node_id: None,
+                    };
+                    write_frame(&mut duplex, &env, &payload).await?;
+                    sent_c.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                // 写 StreamDone 帧
+                let _ = write_frame(&mut duplex, &done_env_c, &[]).await;
+                let (_recv, mut send) = duplex.into_inner();
+                let _ = send.finish();
+                anyhow::Ok(())
+            }));
+        }
+
+        // 等待所有并行流完成
+        for h in handles {
+            h.await.map_err(|e| anyhow::anyhow!("并行流任务失败: {e}"))??;
+        }
+        sent_bytes = sent.load(std::sync::atomic::Ordering::Relaxed);
+        // 读最终 Ack（仍用原有 stream）
+        let (resp, _) = read_frame(&mut stream).await?;
+        match resp.kind {
+            MsgType::Ack => {
                 let mut dedup = state.dedup.write().await;
                 dedup.insert(&file_hash, size);
             }
-            let mbps = netprobe::mbps_from(sent_bytes, start_all.elapsed().as_secs_f64());
-            tracing::info!(
-                "发送完成 {} (补发 {} 分片, {} 字节, {:.1} MB/s)",
-                filename,
-                missing_total,
-                sent_bytes,
-                mbps
-            );
-            if task.delete_after {
-                let _ = tokio::fs::remove_file(path).await;
-            }
-            Ok(())
+            MsgType::Nack => bail!("对端校验失败，请求重传（并行）"),
+            other => bail!("意外响应帧（并行）: {other:?}"),
         }
-        MsgType::Nack => bail!("对端校验失败，请求重传"),
-        other => bail!("意外响应帧: {other:?}"),
+    } else {
+        let mut file = tokio::fs::File::open(path).await?;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+
+        for (done, &idx) in missing.iter().enumerate() {
+            file.seek(SeekFrom::Start(idx as u64 * CHUNK_SIZE as u64))
+                .await?;
+            let n = read_full(&mut file, &mut buf).await?;
+            let chunk = &buf[..n];
+            let payload = if compress {
+                message::zstd_compress(chunk)?
+            } else {
+                chunk.to_vec()
+            };
+            let env = Envelope {
+                msg_id: send_msg_id.clone(),
+                kind: MsgType::File,
+                pipe_level: PipeLevel::Send as u8,
+                from: state.device.clone(),
+                to: peer.device.clone(),
+                filename: Some(filename.clone()),
+                raw_filename: Some(raw_filename.clone()),
+                size,
+                chunk_idx: idx,
+                total_chunks: total,
+                resume_offset: 0,
+                mime: Some(mime.clone()),
+                blake3: Some(file_hash.clone()),
+                compress,
+                missing: None,
+                token_hash: state.token_hash.clone(),
+                priority: 1,
+                timestamp: chrono::Utc::now().timestamp(),
+                text: None,
+                extra: None,
+                node_id: None,
+            };
+            let t0 = Instant::now();
+            write_frame(&mut stream, &env, &payload).await?;
+            let dt = t0.elapsed().as_secs_f64();
+            record_speed(state, n as u64, dt).await;
+            sent_bytes += n as u64;
+            emit_progress(state, &msg_id, (done + 1) as u32, missing_total, size);
+        }
+
+        // 等待接收端最终 ACK / NACK
+        let (resp, _) = read_frame(&mut stream).await?;
+        match resp.kind {
+            MsgType::Ack => {
+                let mut dedup = state.dedup.write().await;
+                dedup.insert(&file_hash, size);
+            }
+            MsgType::Nack => bail!("对端校验失败，请求重传"),
+            other => bail!("意外响应帧: {other:?}"),
+        }
     }
+
+    {
+        let mbps = netprobe::mbps_from(sent_bytes, start_all.elapsed().as_secs_f64());
+        tracing::info!(
+            "发送完成 {} ({} 分片, {} 字节, {:.1} MB/s)",
+            filename,
+            missing_total,
+            sent_bytes,
+            mbps
+        );
+        let mut dedup = state.dedup.write().await;
+        dedup.insert(&file_hash, size);
+        if task.delete_after {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+    Ok(())
+}
+
+/// 将切片均匀切分为 N 个 bin（轮询分配，保证负载均衡）。
+fn split_into_bins(items: &[u32], n: usize) -> Vec<Vec<u32>> {
+    if n == 0 || items.is_empty() {
+        return vec![items.to_vec()];
+    }
+    let mut bins = vec![Vec::new(); n];
+    for (i, &item) in items.iter().enumerate() {
+        bins[i % n].push(item);
+    }
+    bins
 }
 
 /// 去重探询：问对端是否已存在该 BLAKE3 内容。
