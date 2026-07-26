@@ -26,6 +26,7 @@ mod path_util;
 mod peer;
 mod pipe;
 mod resume;
+mod scheduler;
 #[cfg(feature = "snapshot")]
 mod snapshot;
 #[cfg(feature = "webui")]
@@ -348,6 +349,9 @@ async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
     let short = &node_id_str[node_id_str.len().saturating_sub(4)..];
     let pairing_code = format!("{}-{}", &args.device[..3].to_uppercase(), short);
 
+    // v2.2: 定时调度器（从 schedules.json 加载）
+    let scheduler = Arc::new(crate::scheduler::Scheduler::new(&dirs.root).await);
+
     let state = Arc::new(AppState {
         token: token.clone(),
         token_hash: token_hash.clone(),
@@ -366,6 +370,7 @@ async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
         dedup: RwLock::new(dedup),
         iroh,
         pairing_code: pairing_code.clone(),
+        scheduler: Arc::clone(&scheduler),
     });
 
     // 把 AppState 注入 iroh（解决 IrohNode 先于 AppState 构造的鸡生蛋）：
@@ -495,6 +500,14 @@ async fn start_services(state: &Arc<AppState>, args: &Args) {
                     tracing::warn!("去重表定时持久化失败: {e}");
                 }
             }
+        });
+    }
+
+    // v2.2: 定时消息调度器后台循环
+    {
+        let st = Arc::clone(state);
+        tokio::spawn(async move {
+            st.scheduler.clone().run_loop(st).await;
         });
     }
 

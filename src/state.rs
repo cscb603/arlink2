@@ -140,6 +140,8 @@ pub struct AppState {
     pub iroh: Arc<crate::iroh_node::IrohNode>,
     /// 4 位配对码（从 NodeId 派生，开机不变）。
     pub pairing_code: String,
+    /// v2.2: 定时消息调度器。
+    pub scheduler: Arc<crate::scheduler::Scheduler>,
 }
 
 impl AppState {

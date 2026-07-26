@@ -12,7 +12,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -34,6 +34,8 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/message", post(message))
         .route("/api/broadcast", post(broadcast))
+        .route("/api/schedule", get(list_schedule).post(add_schedule))
+        .route("/api/schedule/:id", delete(delete_schedule))
         .route("/api/ai/send", post(ai_send))
         .route("/api/network/speed", get(network_speed))
         .route("/api/snapshot", get(snapshot))
@@ -368,6 +370,55 @@ async fn broadcast(State(state): State<Arc<AppState>>, Json(req): Json<MsgReq>) 
             format!("{} / {} 送达失败: {:?}", count - sent, count, errors),
         )
             .into_response()
+    }
+}
+
+/// POST /api/schedule — 创建定时消息
+#[derive(Deserialize)]
+struct ScheduleReq {
+    at: String,
+    to: String,
+    text: String,
+    #[serde(default = "default_repeat")]
+    repeat: String,
+}
+fn default_repeat() -> String { "once".to_string() }
+
+async fn add_schedule(State(state): State<Arc<AppState>>, Json(req): Json<ScheduleReq>) -> Response {
+    let repeat = match req.repeat.as_str() {
+        "daily" => crate::scheduler::RepeatMode::Daily,
+        _ => crate::scheduler::RepeatMode::Once,
+    };
+    let task = crate::scheduler::ScheduledTask {
+        id: uuid::Uuid::new_v4().to_string(),
+        at: req.at,
+        to: req.to,
+        text: req.text,
+        repeat,
+        enabled: true,
+        created_at: chrono::Utc::now().timestamp(),
+        last_sent_date: String::new(),
+    };
+    let id = task.id.clone();
+    state.scheduler.add(task).await;
+    Json(json!({"scheduled": true, "id": id})).into_response()
+}
+
+/// GET /api/schedule — 列出所有定时任务
+async fn list_schedule(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let tasks = state.scheduler.list().await;
+    Json(json!({"tasks": tasks}))
+}
+
+/// DELETE /api/schedule/:id — 删除定时任务
+async fn delete_schedule(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.scheduler.remove(&id).await {
+        Json(json!({"deleted": true})).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "任务未找到").into_response()
     }
 }
 
