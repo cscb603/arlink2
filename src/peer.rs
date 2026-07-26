@@ -284,7 +284,22 @@ where
     let filename = &meta.filename;
     let expected_hash = &meta.blake3;
 
-    let final_path = state.dirs.unique_inbox_path(filename);
+    // v2.1 P0 文件夹接收：发送端把目录 tar 成 `<夹名>.arlinkdir.tar`（api.rs send），
+    // 归档先合并到 tmp（收件箱不出现中间 .tar），校验通过后解包，原子改名进收件箱。
+    let is_dir_archive = filename.ends_with(crate::message::DIR_TAR_SUFFIX);
+    let dir_display = filename
+        .strip_suffix(crate::message::DIR_TAR_SUFFIX)
+        .unwrap_or(filename)
+        .to_string();
+
+    let final_path = if is_dir_archive {
+        state.dirs.tmp.join(format!(
+            "{}.merged.tar",
+            crate::path_util::sanitize_component(msg_id)
+        ))
+    } else {
+        state.dirs.unique_inbox_path(filename)
+    };
     if let Some(parent) = final_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -309,26 +324,90 @@ where
 
     let _ = tokio::fs::remove_dir_all(tmp_dir).await;
 
-    let mime = mime_guess::from_path(&final_path)
-        .first_or_octet_stream()
-        .to_string();
+    // 文件夹归档：解包到收件箱内隐藏 staging（同卷保证 rename 原子），成功后改名为正式文件夹。
+    // `tar` crate 的 unpack 自带路径穿越防护（拒绝 `../` 与绝对路径条目）。
+    let (entry_path, entry_name, entry_mime, is_dir) = if is_dir_archive {
+        let staging = state.dirs.inbox.join(format!(
+            ".arlink_unpack_{}",
+            crate::path_util::sanitize_component(msg_id)
+        ));
+        let dest = state.dirs.unique_inbox_dir(&dir_display);
+        let tar_file = final_path.clone();
+        let staging_c = staging.clone();
+        let unpacked = tokio::task::spawn_blocking(move || -> anyhow::Result<std::path::PathBuf> {
+            let f = std::fs::File::open(&tar_file)?;
+            let mut ar = tar::Archive::new(std::io::BufReader::new(f));
+            ar.set_preserve_permissions(false); // 跨平台不保留权限位，Win/Mac 一致
+            ar.unpack(&staging_c)?;
+            // 正常情况归档内只有一个顶层目录（append_dir_all(&dir_name, ..)）
+            let mut top: Option<std::path::PathBuf> = None;
+            let mut count = 0usize;
+            for e in std::fs::read_dir(&staging_c)? {
+                top = Some(e?.path());
+                count += 1;
+            }
+            match (count, top) {
+                (1, Some(p)) if p.is_dir() => Ok(p),
+                _ => Ok(staging_c.clone()), // 兜底：多顶层项时整个 staging 即内容
+            }
+        })
+        .await;
+        let _ = tokio::fs::remove_file(&final_path).await; // 中间 tar 用完即删
+        // JoinError 拍平成 anyhow::Error，统一走失败分支
+        let unpacked = unpacked
+            .map_err(anyhow::Error::from)
+            .and_then(|inner| inner);
+        let top_dir = match unpacked {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                let nack = Envelope::control(
+                    MsgType::Nack,
+                    &state.device,
+                    &meta.from_device,
+                    &state.token_hash,
+                );
+                write_frame(stream, &nack, &[]).await?;
+                bail!("文件夹解包失败: {e}");
+            }
+        };
+        tokio::fs::rename(&top_dir, &dest)
+            .await
+            .with_context(|| format!("文件夹改名失败 {top_dir:?} -> {dest:?}"))?;
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        let name = dest
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or(dir_display.clone());
+        (dest, name, "inode/directory".to_string(), true)
+    } else {
+        let mime = mime_guess::from_path(&final_path)
+            .first_or_octet_stream()
+            .to_string();
+        (final_path.clone(), filename.clone(), mime, false)
+    };
+
     let entry = InboxEntry {
         msg_id: msg_id.clone(),
-        filename: filename.clone(),
+        filename: entry_name.clone(),
         size,
         from: meta.from_device.clone(),
-        mime,
+        mime: entry_mime,
         blake3: actual_hash,
         received_at: chrono::Utc::now().timestamp(),
-        path: final_path.to_string_lossy().to_string(),
+        path: entry_path.to_string_lossy().to_string(),
         cursor: 0,
     };
     state.push_inbox(entry.clone()).await;
     state.emit(SseEvent::new(
         "new_file",
-        json!({"from": entry.from, "filename": entry.filename, "size": entry.size, "msg_id": entry.msg_id, "path": entry.path, "mime": entry.mime}),
+        json!({"from": entry.from, "filename": entry.filename, "size": entry.size, "msg_id": entry.msg_id, "path": entry.path, "mime": entry.mime, "is_dir": is_dir}),
     ));
-    tracing::info!("文件接收完成: {} ({} 字节)", filename, size);
+    if is_dir {
+        tracing::info!("文件夹接收完成: {} -> {:?}", entry_name, entry.path);
+    } else {
+        tracing::info!("文件接收完成: {} ({} 字节)", filename, size);
+    }
 
     let ack = Envelope::control(
         MsgType::Ack,
@@ -704,8 +783,23 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
     send.finish().context("iroh send.finish 失败")?;
 
     // 读取对端 Ack（确认送达），同样 8s 超时，避免收不到 Ack 时空挂。
+    // v2.1：校验 Ack 的 from 与目标一致——身份克隆场景下 Ack 可能环回自错误设备
+    //（历史 bug：两台 Mac 撞 node_id 消息全环回），必须暴露而非谎报「已送达」。
     match tokio::time::timeout(std::time::Duration::from_secs(8), read_frame(&mut recv)).await {
-        Ok(Ok(_)) => {}
+        Ok(Ok((ack, _))) => {
+            if !ack.from.is_empty() && ack.from != peer.device {
+                tracing::error!(
+                    "[send] ⚠️ Ack 来自「{}」但目标是「{}」——对端身份异常（疑似 node_id 撞车）",
+                    ack.from,
+                    peer.device
+                );
+                bail!(
+                    "送达确认异常：回执来自 {} 而非 {}（设备身份可能重复，请两边都点 ♻️ 重置）",
+                    ack.from,
+                    peer.device
+                );
+            }
+        }
         Ok(Err(e)) => {
             tracing::error!("[send] 对端未回 Ack {}: {e}", peer.device);
             bail!("对端未确认收到消息: {}", peer.device);

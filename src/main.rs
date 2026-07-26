@@ -56,8 +56,8 @@ impl PidLock {
         let path = cache_dir.join("arlink2.pid");
         #[cfg(unix)]
         {
-            if let Ok(s) = std::fs::read_to_string(&path) {
-                if let Ok(pid) = s.trim().parse::<u32>() {
+            if let Ok(s) = std::fs::read_to_string(&path)
+                && let Ok(pid) = s.trim().parse::<u32>() {
                     let alive = std::process::Command::new("kill")
                         .arg("-0")
                         .arg(pid.to_string())
@@ -71,7 +71,6 @@ impl PidLock {
                         ));
                     }
                 }
-            }
         }
         std::fs::write(&path, format!("{}\n", std::process::id()))?;
         Ok(Self { path })
@@ -617,13 +616,23 @@ fn load_window_icon() -> Option<tao::window::Icon> {
 }
 
 fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16) -> error::Result<()> {
-    use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoop}, window::WindowBuilder};
+    use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoop, EventLoopBuilder}, window::WindowBuilder};
     use wry::WebViewBuilder;
+
+    /// 原生拖放 → 事件循环用户事件（v2.1 P0：拖文件夹/大文件拿真实路径，
+    /// 走 /api/send 零拷贝管道，不再经浏览器内存上传）。
+    enum UserEvent {
+        DragEnter,
+        DragLeave,
+        Drop(Vec<std::path::PathBuf>),
+    }
+
     let loader = LOADER_TEMPLATE
         .replace("__PORT__", &api_port.to_string())
         .replace("__TOKEN__", token)
         .replace("__CODE__", code);
-    let event_loop = EventLoop::new();
+    let event_loop: EventLoop<UserEvent> = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new().with_title("ARLink · 星TAP")
         .with_inner_size(LogicalSize::new(760.0, 880.0))
         .with_min_inner_size(LogicalSize::new(420.0, 520.0))
@@ -636,10 +645,41 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16) -> er
         window.set_outer_position(tao::dpi::PhysicalPosition::new(o.x+((s.width as i32)-(w.width as i32)).max(0)/2,o.y+((s.height as i32)-(w.height as i32)).max(0)/2));
     }
     window.set_visible(true);
-    let _wv = WebViewBuilder::new().with_html(&loader).with_devtools(false).build(&window)?;
+    let wv = WebViewBuilder::new()
+        .with_html(&loader)
+        .with_devtools(false)
+        // 拦截原生拖放：拿到真实文件系统路径后注入 JS，由前端结合「当前选中目标」
+        // 调 /api/send（文件夹自动 tar、大文件零拷贝分块，均不过浏览器内存）。
+        // 返回 true = 消费事件，阻止 WebView 默认的 dataTransfer 流程（拿不到路径且不支持文件夹）。
+        .with_drag_drop_handler(move |e| {
+            use wry::DragDropEvent as D;
+            match e {
+                D::Enter { .. } => { let _ = proxy.send_event(UserEvent::DragEnter); }
+                D::Leave => { let _ = proxy.send_event(UserEvent::DragLeave); }
+                D::Drop { paths, .. } => { let _ = proxy.send_event(UserEvent::Drop(paths)); }
+                _ => {}
+            }
+            true
+        })
+        .build(&window)?;
     event_loop.run(move |event,_,control_flow| {
         *control_flow=ControlFlow::Wait;
-        if let Event::WindowEvent{event:WindowEvent::CloseRequested,..}=event{*control_flow=ControlFlow::Exit;}
+        match event {
+            Event::WindowEvent{event:WindowEvent::CloseRequested,..} => *control_flow=ControlFlow::Exit,
+            Event::UserEvent(ue) => {
+                let js = match ue {
+                    UserEvent::DragEnter => "window.__dragMask&&__dragMask(true)".to_string(),
+                    UserEvent::DragLeave => "window.__dragMask&&__dragMask(false)".to_string(),
+                    UserEvent::Drop(paths) => {
+                        let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+                        let arr = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+                        format!("window.__dragMask&&__dragMask(false);window.nativeDrop&&nativeDrop({arr})")
+                    }
+                };
+                let _ = wv.evaluate_script(&js);
+            }
+            _ => {}
+        }
     });
 }
 

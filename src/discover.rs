@@ -160,6 +160,24 @@ async fn handle_resolved(state: &Arc<AppState>, info: &ServiceInfo, my_instance:
     {
         return;
     }
+    // v2.1 身份撞车检测：对端广播的 node_id 与本机相同、但 IP 不是本机
+    // → 一定是「secret key 被克隆到另一台机器」（Tailscale "Duplicate node key" 同款场景）。
+    // 处理：告警 + 写重生标记（下次启动自动换新身份），且不将其登记为对端（身份重合无法通信）。
+    if !node_id.is_empty()
+        && node_id == state.iroh.node_id()
+        && local_ipv4().map(IpAddr::V4) != Some(ip)
+    {
+        tracing::error!(
+            "[identity] ⚠️ 检测到身份撞车：{ip} 上的设备与本机 node_id 完全相同（key 被克隆）。\
+             已安排本机下次启动自动重生身份。"
+        );
+        crate::iroh_node::schedule_identity_regen(&state.dirs.cache);
+        state.emit(SseEvent::new(
+            "identity_conflict",
+            json!({"peer_ip": ip.to_string(), "action": "已安排本机重启后自动更换身份，请重启 ARLink"}),
+        ));
+        return;
+    }
     // 同网 mDNS 发现时保留对端暗号，供后续跨网按暗号复连
     let mut peer = PeerInfo {
         device: if device.is_empty() {
@@ -181,11 +199,10 @@ async fn handle_resolved(state: &Arc<AppState>, info: &ServiceInfo, my_instance:
     // 若内存中已有该 NodeId 记录且保存了暗号，保留它（防止 mDNS 广播时暗号为空覆盖）
     {
         let peers = state.peers.read().await;
-        if let Some(existing) = peers.get(&peer.key()) {
-            if peer.pairing_code.is_empty() && !existing.pairing_code.is_empty() {
+        if let Some(existing) = peers.get(&peer.key())
+            && peer.pairing_code.is_empty() && !existing.pairing_code.is_empty() {
                 peer.pairing_code = existing.pairing_code.clone();
             }
-        }
     }
     let key = peer.key();
     let is_new = {
@@ -452,8 +469,21 @@ pub async fn upsert_peer_online(
     device: &str,
     token_ok: bool,
 ) {
-    // 过滤空 NodeId 与本机自身
-    if node_id.is_empty() || node_id == state.iroh.node_id() {
+    // 过滤空 NodeId 与本机自身。
+    // v2.1 撞车加固：能走到这里说明是**从网络上收到的远端握手/消息**，若对方自称的
+    // node_id 与本机相同，必是 key 克隆（本机 iroh 不会跟自己握手）→ 触发自愈。
+    if node_id.is_empty() {
+        return;
+    }
+    if node_id == state.iroh.node_id() {
+        tracing::error!(
+            "[identity] ⚠️ 收到与本机 node_id 相同的远端握手（device={device}），key 被克隆，已安排重启后自动更换身份"
+        );
+        crate::iroh_node::schedule_identity_regen(&state.dirs.cache);
+        state.emit(SseEvent::new(
+            "identity_conflict",
+            json!({"peer_device": device, "action": "已安排本机重启后自动更换身份，请重启 ARLink"}),
+        ));
         return;
     }
     let now = chrono::Utc::now().timestamp();

@@ -356,12 +356,19 @@ function doCleanup(){
     sysMsg('清理了 '+d.deleted+' 个文件，释放 '+(d.freed_bytes/1024/1024).toFixed(1)+'MB');
   }).catch(()=>{});
 }
+let ID_CONFLICT=false; // 检测到身份撞车（两台设备 node_id 相同）时置真
 function doReset(){
-  if(!confirm('重置连接：清空所有已知设备（含连不上的虚假节点），然后重新发现附近真实设备？'))return;
+  // 撞车状态下重置自动附带「更换本机身份」，一次点击根治，不额外弹窗
+  const withId=ID_CONFLICT;
+  const tip=withId
+    ?'检测到设备身份重复：将清空已知设备并在重启后自动更换本机身份，继续？'
+    :'重置连接：清空所有已知设备（含连不上的虚假节点），然后重新发现附近真实设备？';
+  if(!confirm(tip))return;
   sysMsg('🔄 正在重置连接…');
-  fetch('/api/reset?token='+encodeURIComponent(TOKEN),{method:'POST'}).then(r=>r.json()).then(d=>{
+  fetch('/api/reset?token='+encodeURIComponent(TOKEN)+(withId?'&identity=1':''),{method:'POST'}).then(r=>r.json()).then(d=>{
     const n=d&&d.data&&d.data.cleared||0;
-    sysMsg('已重置（清掉 '+n+' 个旧设备），正在重新发现…');
+    if(withId){ID_CONFLICT=false;sysMsg('已重置（清掉 '+n+' 个旧设备）。⚠️ 请重启 ARLink 完成身份更换');}
+    else sysMsg('已重置（清掉 '+n+' 个旧设备），正在重新发现…');
     fetchInfo(); doReconnect();
   }).catch(()=>sysMsg('重置失败'));
 }
@@ -395,6 +402,26 @@ function doSend(){
 function curTarget(){return PEERS.find(p=>pk(p)===TARGET)?pk(TARGET):'';}
 
 // ═══════════ 文件发送 ═══════════
+// 原生窗口拖放入口（wry 注入）：拿到真实路径，文件夹自动 tar、大文件零拷贝，
+// 全部走 /api/send 后端管道，且尊重当前选中的发送目标。
+function __dragMask(on){
+  const m=document.getElementById('drop-mask');
+  if(m)m.classList.toggle('on',!!on);
+  if(!on)dragCounter=0;
+}
+async function nativeDrop(paths){
+  if(!paths||!paths.length)return;
+  for(const p of paths){
+    const name=String(p).split(/[\\/]/).filter(Boolean).pop()||p;
+    sysMsg('📤 正在发送 '+name+'…');
+    try{
+      const r=await fetch('/api/send?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p,to:curTarget()})});
+      const txt=await r.text();let d={};try{d=JSON.parse(txt)}catch(_){/*非JSON为纯文本错误*/}
+      if(!r.ok)sysMsg('❌ '+name+'：'+(d.error||txt||'发送失败'));
+      else if(d.folder)sysMsg('📁 文件夹「'+d.folder+'」已打包，进入发送队列');
+    }catch(e){sysMsg('❌ '+name+' 没送出去');}
+  }
+}
 async function onFiles(files){
   if(!files.length)return;
   for(const f of files){
@@ -435,7 +462,7 @@ async function toggleInbox(){
     const d=await api('/api/inbox');          // 每次打开拉全量文件清单（含路径）
     INBOX=d.files||[];renderInbox();
   }catch(e){}
-  el.innerHTML=INBOX.length?INBOX.map((f,i)=>'<div class="inbox-item" onclick="revealPath(INBOX['+i+'].path)" title="点击打开文件所在文件夹"><span>📄 '+escapeHtml(f.filename||'文件')+' <span style="font-size:11px;color:var(--muted)">'+(f.from?'来自 '+escapeHtml(f.from):'')+'</span></span><span class="size">'+(f.size>0?(f.size/1024).toFixed(1)+'KB':'')+'</span></div>').join(''):'<div style="color:var(--muted);text-align:center;padding:10px">收件箱空空的</div>';
+  el.innerHTML=INBOX.length?INBOX.map((f,i)=>'<div class="inbox-item" onclick="revealPath(INBOX['+i+'].path)" title="点击打开所在文件夹"><span>'+(f.mime==='inode/directory'?'📁':'📄')+' '+escapeHtml(f.filename||'文件')+' <span style="font-size:11px;color:var(--muted)">'+(f.from?'来自 '+escapeHtml(f.from):'')+'</span></span><span class="size">'+(f.size>0&&f.mime!=='inode/directory'?(f.size/1024).toFixed(1)+'KB':'')+'</span></div>').join(''):'<div style="color:var(--muted);text-align:center;padding:10px">收件箱空空的</div>';
 }
 
 // 让系统文件管理器打开并选中收到的文件（Mac=Finder / Win=资源管理器）
@@ -447,11 +474,14 @@ async function revealPath(p){
   }catch(e){sysMsg('⚠️ 打开失败，请到 下载/ARLink 文件夹里找');}
 }
 
-// 收到文件 → 消息流里直接出一条带「打开文件夹」按钮的气泡
+// 收到文件/文件夹 → 消息流里直接出一条带「打开文件夹」按钮的气泡
 function fileBubble(d){
   const i=FILE_PATHS.push(d.path||'')-1;
-  bubble('peer','📄 '+escapeHtml(d.filename||'文件')+(d.size?' <span style="color:var(--muted);font-size:12px">('+(d.size/1024).toFixed(1)+'KB)</span>':'')+
-    '<br><button style="margin-top:6px;font-size:12px;padding:4px 12px;cursor:pointer" onclick="revealPath(FILE_PATHS['+i+'])">📂 打开文件夹</button>',
+  const isDir=!!d.is_dir||d.mime==='inode/directory';
+  const icon=isDir?'📁':'📄';
+  const label=isDir?'文件夹':'文件';
+  bubble('peer',icon+' '+escapeHtml(d.filename||label)+(!isDir&&d.size?' <span style="color:var(--muted);font-size:12px">('+(d.size/1024).toFixed(1)+'KB)</span>':'')+
+    '<br><button style="margin-top:6px;font-size:12px;padding:4px 12px;cursor:pointer" onclick="revealPath(FILE_PATHS['+i+'])">📂 打开'+(isDir?'该文件夹':'文件夹')+'</button>',
     (d.from?('来自 '+(ALIASES[d.from]||d.from)+' · '):'')+'已存入 下载/ARLink');
 }
 
@@ -493,6 +523,10 @@ function sysMsg(t){
     fetchInfo();});
   es.addEventListener('progress',e=>{const d=J(e);if(!d)return;
     if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));});
+  es.addEventListener('identity_conflict',e=>{const d=J(e);if(!d)return;
+    if(ID_CONFLICT)return; // 已提示过，不刷屏
+    ID_CONFLICT=true;
+    sysMsg('⚠️ 检测到另一台设备与本机身份重复（安装包被整包复制导致）。点右上角 ♻️ 一键修复，然后重启 ARLink');});
   es.onerror=()=>{};
 })();
 

@@ -18,6 +18,10 @@ pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
 /// 单帧最大字节数（防 OOM 兜底）：分片 4MB + 信封与压缩冗余余量。
 pub const MAX_FRAME: usize = 80 * 1024 * 1024;
 
+/// 文件夹传输归档后缀（v2.1 P0）：发送端把目录 tar 成 `<夹名>.arlinkdir.tar`，
+/// 接收端识别此后缀自动解包为文件夹。双端必须一致，属协议约定。
+pub const DIR_TAR_SUFFIX: &str = ".arlinkdir.tar";
+
 /// 帧类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

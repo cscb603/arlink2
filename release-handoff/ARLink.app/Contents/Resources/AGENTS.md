@@ -93,7 +93,7 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | GET  | `/api/health` | 健康检查（**免 Token**） | 返回 device/hostname/version/pairing_code |
 | GET  | `/api/peers` | 列出所有已知设备（含离线） | — |
 | GET  | `/api/inbox` | 收件箱文件索引 | — |
-| POST | `/api/send` | 发送本地文件（按路径入队） | `path`, `to?`, `compress_force?` |
+| POST | `/api/send` | 发送本地文件**或文件夹**（按路径入队；目录自动 tar 归档，接收端自动解包还原为文件夹） | `path`, `to?`, `compress_force?` |
 | POST | `/api/upload` | 浏览器拖拽上传（原始字节，≤2GB） | `?name=文件名&to=设备` |
 | POST | `/api/message` | 发文本消息 | `to`, `text` |
 | POST | `/api/ai/send` | **AI 双向通道**：发任意 JSON 给对端 AI | `to`, `data` |
@@ -106,7 +106,7 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | POST | `/api/reconnect` | 重连所有离线设备 | — |
 | POST | `/api/scan` | 扫描局域网 /24 发现设备 | — |
 | POST | `/api/cleanup` | 清理收件箱 | `days=30` 或 `all=true` |
-| POST | `/api/reset` | 一键重置：清空所有已知设备 + `known_peers.json`，重新发现真实设备 | — |
+| POST | `/api/reset` | 一键重置：清空所有已知设备 + `known_peers.json`，重新发现真实设备 | `identity=1`（可选）：同时安排下次启动更换本机 iroh 身份（修复整包复制导致的两机 node_id 撞车）|
 | GET/POST | `/api/aliases` | 获取 / 设置设备别名（存 `aliases.json`） | POST 体为 key→别名 映射 |
 | POST | `/api/reveal` | 在文件管理器定位文件（仅限 ARLink 数据目录内） | `path` |
 | GET  | `/api/inbox/file/:msg_id` | 取收件箱文件字节（图片内联显示） | `msg_id` |

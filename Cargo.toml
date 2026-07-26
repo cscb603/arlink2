@@ -38,6 +38,10 @@ crc32fast = "1.4"
 unicode-normalization = "0.1.22"
 # 文件夹监听 outbox 自动发送
 notify = "6.1"
+# 文件夹发送：tar 流式归档/解包（纯 Rust 零重依赖）
+tar = "0.4"
+# 身份绑定机器：跨平台机器唯一 ID（mac IOPlatformUUID / win MachineGuid / linux machine-id）
+machine-uid = "0.5"
 # 日志
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "ansi"] }
@@ -62,7 +66,7 @@ futures-core = { version = "0.3", optional = true }    # SSE Stream trait
 sysinfo = { version = "0.31", optional = true }
 
 # 原生 WebView 窗口（wry 提供渲染，tao 提供窗口/事件循环）
-wry = { version = "0.47", default-features = false, features = ["os-webview"] }
+wry = { version = "0.47", default-features = false, features = ["os-webview", "drag-drop"] }
 tao = { version = "0.34", default-features = false, features = ["rwh_06"] }
 # 运行窗口任务栏图标（Windows 任务栏用窗口图标，需显式 set_icon；macOS 忽略，Dock 用 .app 图标）
 # 用 image 解码内嵌 PNG 图标 → RGBA → tao::window::Icon。

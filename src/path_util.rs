@@ -97,6 +97,31 @@ impl ArDirs {
             ext
         ))
     }
+
+    /// 获取收件箱中唯一的**目录**路径（文件夹接收解包用）。
+    ///
+    /// 与 `unique_inbox_path` 分开实现：目录没有扩展名，直接 `夹名 (1)` 递增，
+    /// 避免文件版拼出 `夹名 (1).` 结尾点（Windows 不允许文件名以点结尾）。
+    pub fn unique_inbox_dir(&self, dirname: &str) -> PathBuf {
+        let clean = sanitize_filename(dirname);
+        let base = self.inbox.join(&clean);
+        if !base.exists() {
+            return base;
+        }
+        for i in 1..1000 {
+            let candidate = self.inbox.join(format!("{clean} ({i})"));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        self.inbox.join(format!(
+            "{clean}_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        ))
+    }
 }
 
 /// Windows 非法字符集合。

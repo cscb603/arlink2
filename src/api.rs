@@ -185,6 +185,69 @@ struct SendReq {
 
 async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> Response {
     let path = PathBuf::from(&req.path);
+
+    // v2.1 P0：文件夹发送——tar 流式归档为单文件，白嫖现有分块/断点续传/BLAKE3
+    // 校验/去重整条管道；接收端识别 `.arlinkdir.tar` 后缀自动解包（见 peer.rs finish_recv）。
+    if path.is_dir() {
+        let dir_name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "folder".into());
+        let tar_dir = std::env::temp_dir().join(format!("arlink_dirsend_{}", uuid::Uuid::new_v4()));
+        if let Err(e) = std::fs::create_dir_all(&tar_dir) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("临时目录创建失败: {e}"))
+                .into_response();
+        }
+        let tar_path = tar_dir.join(format!(
+            "{}{}",
+            crate::path_util::sanitize_filename(&dir_name),
+            crate::message::DIR_TAR_SUFFIX
+        ));
+        // 归档放阻塞线程池（大文件夹不阻塞异步运行时）
+        let src = path.clone();
+        let dst = tar_path.clone();
+        let dn = dir_name.clone();
+        let archived = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+            let f = std::fs::File::create(&dst)?;
+            let mut builder = tar::Builder::new(std::io::BufWriter::new(f));
+            builder.follow_symlinks(false); // 不跟符号链接，防环/防逃逸
+            builder.append_dir_all(&dn, &src)?;
+            builder.into_inner()?; // flush
+            Ok(std::fs::metadata(&dst)?.len())
+        })
+        .await;
+        let size = match archived {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => {
+                let _ = std::fs::remove_dir_all(&tar_dir);
+                return (StatusCode::INTERNAL_SERVER_ERROR, format!("文件夹归档失败: {e}"))
+                    .into_response();
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tar_dir);
+                return (StatusCode::INTERNAL_SERVER_ERROR, format!("归档任务异常: {e}"))
+                    .into_response();
+            }
+        };
+        tracing::info!("[dirsend] 文件夹 {dir_name} 已归档 {size} 字节，进入发送管道");
+        let msg_id = uuid::Uuid::new_v4().to_string();
+        let task = crate::pipe::TransferTask {
+            path: tar_path,
+            to: req.to,
+            msg_id: Some(msg_id.clone()),
+            compress_force: req.compress_force,
+            delete_after: true, // 发送成功后删除临时 tar
+        };
+        return match state.pipes.enqueue(task).await {
+            Ok(()) => Json(json!({"queued": true, "msg_id": msg_id, "folder": dir_name, "archived_bytes": size}))
+                .into_response(),
+            Err(crate::error::ArError::PipeSaturated) => {
+                (StatusCode::TOO_MANY_REQUESTS, "发送管道已满").into_response()
+            }
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+    }
+
     if !path.is_file() {
         return (StatusCode::BAD_REQUEST, format!("文件不存在: {}", req.path)).into_response();
     }
@@ -510,12 +573,23 @@ async fn cleanup(
 
 /// 一键重置连接：清空所有已知对端记忆（含虚假/离线死节点）+ `~/.arlink/known_peers.json`，
 /// 随后 mDNS/iroh 自动重新发现真实在线设备。统一 JSON 信封返回清除数量。
-async fn reset(State(state): State<Arc<AppState>>) -> Response {
+///
+/// v2.1 追加 `?identity=1`：额外安排「重启后重生本机身份」（node_id 换新），
+/// 根治 secret key 被整盘克隆导致的两机身份撞车（Syncthing/Tailscale 同款处理惯例）。
+async fn reset(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let cleared = crate::discover::reset_known_peers(&state).await;
+    let reset_identity = q.get("identity").map(|v| v == "1").unwrap_or(false);
+    if reset_identity {
+        crate::iroh_node::schedule_identity_regen(&state.dirs.cache);
+        tracing::warn!("[identity] 用户请求重置身份：已写重生标记，重启 ARLink 后 node_id 换新");
+    }
     Json(json!({
         "schema_version": "1.0",
         "status": "ok",
-        "data": {"cleared": cleared}
+        "data": {"cleared": cleared, "identity_scheduled": reset_identity}
     }))
     .into_response()
 }

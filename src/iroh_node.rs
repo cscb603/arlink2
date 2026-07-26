@@ -115,35 +115,94 @@ impl IrohNode {
     }
 }
 
+/// 机器指纹文件名（与 key 同目录）：内容 = 本机唯一机器 ID。
+/// 用于检测「key 被整盘克隆到另一台机器」——Syncthing/Tailscale 同类问题的
+/// 业界惯例都是"检测克隆 → 重生身份"（systemd machine-id 同理）。
+const MACHINE_FILE: &str = "node_secret.machine";
+/// 身份重生标记：网络侧检测到 node_id 撞车时写入，下次启动强制重生。
+const REGEN_MARKER: &str = "regen_identity";
+
+/// 本机机器指纹：mac=IOPlatformUUID / win=MachineGuid / linux=machine-id；
+/// 取不到时回退 hostname（弱指纹，聊胜于无）。
+pub fn machine_fingerprint() -> String {
+    machine_uid::get().unwrap_or_else(|_| {
+        std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_else(|_| "unknown-machine".into())
+    })
+}
+
 /// 从 `dir/node_secret.key` 加载节点密钥；不存在则新生成并持久化。
 ///
 /// 文件内容为 32 原始字节（`SecretKey::to_bytes`）。读取到的字节数不为 32
 /// 时视为损坏，重新生成覆盖，保证服务始终能启动。
+///
+/// v2.1 身份-机器绑定：key 旁存机器指纹文件。
+///   - 指纹缺失（老版本升级）→ 补写指纹，key 照用；
+///   - 指纹不匹配（key 是从别的机器克隆来的）→ **自动重生新身份**，
+///     根治「两台电脑同一个 node_id 导致消息乱投」；
+///   - 存在 `regen_identity` 标记（运行时检测到撞车）→ 同样强制重生。
 pub fn load_or_create_secret(dir: &Path) -> Result<SecretKey> {
     let path = dir.join(SECRET_FILE);
-    if let Ok(bytes) = std::fs::read(&path)
+    let machine_path = dir.join(MACHINE_FILE);
+    let marker_path = dir.join(REGEN_MARKER);
+    let my_machine = machine_fingerprint();
+
+    let force_regen = marker_path.exists();
+    if force_regen {
+        let _ = std::fs::remove_file(&marker_path);
+        tracing::warn!("[identity] 检测到身份重生标记（此前发现 node_id 撞车），强制生成新身份");
+    }
+
+    if !force_regen
+        && let Ok(bytes) = std::fs::read(&path)
         && bytes.len() == 32
     {
+        let stored_machine = std::fs::read_to_string(&machine_path).unwrap_or_default();
+        if stored_machine.trim().is_empty() {
+            // 老版本升级：首次补写指纹，key 照用
+            let _ = std::fs::write(&machine_path, &my_machine);
+            tracing::info!("[identity] 已为现有身份补写机器指纹绑定");
+        } else if stored_machine.trim() != my_machine {
+            // key 是克隆来的 → 重生（业界惯例：Syncthing 删 cert 重生 / Tailscale 删 state 重生）
+            tracing::warn!(
+                "[identity] 机器指纹不匹配（key 疑似整盘克隆自另一台机器），自动重生新身份。\
+                 stored={} current={}",
+                stored_machine.trim(),
+                my_machine
+            );
+            // fallthrough 到下方重生逻辑
+            return regen_secret(&path, &machine_path, &my_machine);
+        }
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&bytes);
         return Ok(SecretKey::from_bytes(&arr));
     }
-    // 生成新密钥并落地（忽略偶发写失败不影响本次运行，仅告警）。
+    regen_secret(&path, &machine_path, &my_machine)
+}
+
+/// 生成新密钥并落地（同时写机器指纹绑定）。写失败不影响本次运行，仅告警。
+fn regen_secret(path: &Path, machine_path: &Path, my_machine: &str) -> Result<SecretKey> {
     let secret = SecretKey::generate();
-    if let Err(e) = std::fs::write(&path, secret.to_bytes()) {
+    if let Err(e) = std::fs::write(path, secret.to_bytes()) {
         tracing::warn!("节点密钥持久化失败（本次运行仍可用，重启后 NodeId 会变化）: {e}");
     } else {
+        let _ = std::fs::write(machine_path, my_machine);
         // 私钥文件收紧权限为 0600（仅属主可读写），防止多用户机器上被他人读取冒充。
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            {
+            if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
                 tracing::warn!("收紧节点密钥文件权限失败（不影响运行）: {e}");
             }
         }
     }
     Ok(secret)
+}
+
+/// 网络侧撞车自愈入口：写重生标记，下次启动 `load_or_create_secret` 强制换新身份。
+pub fn schedule_identity_regen(dir: &Path) {
+    let _ = std::fs::write(dir.join(REGEN_MARKER), chrono::Utc::now().to_rfc3339());
 }
 
 /// Phase 2 消息协议处理器（ALPN `arlink-msg`）。
