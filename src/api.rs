@@ -33,6 +33,7 @@ pub fn api_router(state: Arc<AppState>) -> Router {
             post(upload).layer(DefaultBodyLimit::max(2 * 1024 * 1024 * 1024)),
         )
         .route("/api/message", post(message))
+        .route("/api/broadcast", post(broadcast))
         .route("/api/ai/send", post(ai_send))
         .route("/api/network/speed", get(network_speed))
         .route("/api/snapshot", get(snapshot))
@@ -335,6 +336,38 @@ async fn message(State(state): State<Arc<AppState>>, Json(req): Json<MsgReq>) ->
     match crate::peer::send_message(&state, &req.to, &req.text).await {
         Ok(()) => Json(json!({"sent": true})).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+/// POST /api/broadcast — 群聊广播，向所有在线且 Token 匹配的对端发送 GroupMessage。
+async fn broadcast(State(state): State<Arc<AppState>>, Json(req): Json<MsgReq>) -> Response {
+    let peers = state.peers.read().await;
+    let targets: Vec<String> = peers
+        .values()
+        .filter(|p| p.token_ok && p.online && !p.node_id.is_empty())
+        .map(|p| p.key())
+        .collect();
+    // 不持有锁时异步发送
+    let count = targets.len();
+    drop(peers);
+
+    let mut sent = 0usize;
+    let mut errors = Vec::new();
+    for key in &targets {
+        match crate::peer::send_group_message(&state, key, &req.text).await {
+            Ok(()) => sent += 1,
+            Err(e) => errors.push(format!("{key}: {e}")),
+        }
+    }
+
+    if errors.is_empty() {
+        Json(json!({"sent": true, "count": sent})).into_response()
+    } else {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("{} / {} 送达失败: {:?}", count - sent, count, errors),
+        )
+            .into_response()
     }
 }
 

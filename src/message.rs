@@ -56,6 +56,8 @@ pub enum MsgType {
     Ai,
     /// v2.2: 并行流完成信号——某条文件传输流已写完全部分片。
     StreamDone,
+    /// v2.2: 群聊广播消息——同 Token 圈内所有在线对端同时收到。
+    GroupMessage,
 }
 
 /// 流量管道级别（§2.1）。

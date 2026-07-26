@@ -124,6 +124,18 @@ async fn handle_conn(
                     Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
                 write_frame(&mut stream, &ack, &[]).await?;
             }
+            MsgType::GroupMessage => {
+                let text = env.text.clone().unwrap_or_default();
+                tracing::info!("收到群聊消息 from={}: {text}", env.from);
+                state.emit(SseEvent::new(
+                    "group_message",
+                    json!({"from": env.from, "text": text, "msg_id": env.msg_id}),
+                ));
+                // 群聊消息不入收件箱——仅在 SSE 实时广播
+                let ack =
+                    Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
+                write_frame(&mut stream, &ack, &[]).await?;
+            }
             MsgType::Snapshot => {
                 tracing::info!("收到快照 from={}", env.from);
                 state.emit(SseEvent::new(
@@ -1101,6 +1113,50 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
         peer.device,
         t0.elapsed()
     );
+    Ok(())
+}
+
+/// v2.2: 发送群聊广播消息（MsgType::GroupMessage）到指定对端。
+/// 与 send_message 语义一致，仅帧类型不同。
+pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> Result<()> {
+    use std::str::FromStr;
+    let peer = state.resolve_target(to).await.context("无可用对端")?;
+    if peer.node_id.is_empty() {
+        bail!("对端 {} 暂无 NodeId，无法经 iroh 发送群聊消息", peer.device);
+    }
+    let node_id = iroh::EndpointId::from_str(&peer.node_id)
+        .map_err(|e| anyhow::anyhow!("对端 NodeId 解析失败 ({}): {e}", peer.node_id))?;
+
+    let conn = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+    .map_err(|e| anyhow::anyhow!("iroh 连接失败: {e}"))?;
+    let (mut send, mut recv) = conn.open_bi().await.context("iroh open_bi 失败")?;
+
+    let mut env = Envelope::control(
+        MsgType::GroupMessage,
+        &state.device,
+        &peer.device,
+        &state.token_hash,
+    );
+    env.text = Some(text.to_string());
+    write_frame(&mut send, &env, &[]).await?;
+    send.finish().context("iroh send.finish 失败")?;
+
+    // 读 Ack
+    match tokio::time::timeout(std::time::Duration::from_secs(8), read_frame(&mut recv)).await {
+        Ok(Ok((ack, _))) => {
+            if !ack.from.is_empty() && ack.from != peer.device {
+                bail!("群聊 Ack 来自异常设备 {}（可能身份重复）", ack.from);
+            }
+        }
+        Ok(Err(e)) => bail!("对端未回 Ack: {e}"),
+        Err(_) => bail!("读取群聊 Ack 超时(8s)"),
+    }
+    conn.close(0u32.into(), b"arlink-msg-done");
     Ok(())
 }
 

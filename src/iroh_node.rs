@@ -285,6 +285,24 @@ impl ProtocolHandler for MsgHandler {
                     .map_err(|e| AcceptError::from_boxed(e.into()))?;
                 send.finish()?;
             }
+            MsgType::GroupMessage => {
+                let text = env.text.clone().unwrap_or_default();
+                tracing::info!(
+                    "[iroh:arlink-msg] ✅ 收到群聊消息 from={} (remote={}…): {text}",
+                    env.from,
+                    &remote.to_string()[..remote.to_string().len().min(8)]
+                );
+                state.emit(SseEvent::new(
+                    "group_message",
+                    json!({"from": env.from, "text": text, "msg_id": env.msg_id}),
+                ));
+                let ack =
+                    Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
+                write_frame(&mut send, &ack, &[])
+                    .await
+                    .map_err(|e| AcceptError::from_boxed(e.into()))?;
+                send.finish()?;
+            }
             MsgType::Snapshot => {
                 // Phase 6：快照同步走 iroh（与 TCP 版 handle_conn 的 Snapshot 分支一致）。
                 tracing::info!("[iroh:arlink-msg] 收到快照 from={}", env.from);
