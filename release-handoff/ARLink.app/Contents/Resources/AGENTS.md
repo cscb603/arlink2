@@ -1,0 +1,155 @@
+# ARLink v2 — AI / 开发者使用指南
+
+> 版本：v2.0（Mac / Windows 双端，Rust + iroh P2P）。
+> 本文件是给 AI 工具（如 WorkBuddy）和开发者消费的可执行契约，不是宣传稿。
+
+---
+
+## 1. 这是什么
+
+ARLink 让两台电脑（Mac ↔ Windows，同 WiFi 或跨网）之间**点对点加密**传消息、发文件、并开放 AI 双向通道。
+对端发现走 mDNS（同网）+ iroh 配对码（跨网穿 NAT）；传输走 iroh QUIC 或 TCP 8120 兜底。
+
+---
+
+## 2. 端口、监听地址与鉴权
+
+| 端口 | 用途 | 监听 | 鉴权 |
+|------|------|------|------|
+| 8221 | WebUI / HTTP 全量 API | `0.0.0.0`（全网卡） | **需要 Token** |
+| 8222 | AI / MCP 服务 | `127.0.0.1`（仅本机） | 免 Token（本机信任） |
+| 8120 | TCP P2P 传输 | — | —（被占自动顺延） |
+
+- **Token**：启动时生成，存于数据目录（默认 `~/.arlink/`，可用 `ARLINK_HOME` 覆盖）。
+  HTTP API 除 `/api/health` 与 WebUI 首页(`/`、`/index.html`) 外，均需携带 Token：
+  请求头 `X-Arlink-Token: <token>`，或查询参数 `?token=<token>`。
+- MCP 仅监听本机 127.0.0.1，供本机 AI 进程调用，不暴露到网络，故免 Token。
+- 端口被占用时自动顺延（8221→8222…），MCP 端口固定为 `api_port + 1`。
+
+---
+
+## 3. 统一响应信封（所有接口返回同一结构）
+
+```jsonc
+// 成功
+{ "schema_version": "1.0", "status": "ok",   "data": { ... } }
+// 失败
+{ "schema_version": "1.0", "status": "error", "error": "原因说明" }
+```
+
+**判断规则**：先看 `status` —— `"ok"` 取 `data`；`"error"` 读 `error`。
+HTTP 状态码：成功 `200`，鉴权失败 `401`，参数错误 `400`，管道满 `429`，对端不可达 `502`。
+
+---
+
+## 4. MCP 服务（端口 8222）— 5 个工具
+
+WorkBuddy 等 MCP 客户端连接 `http://127.0.0.1:8222` 即可自动发现并调用。
+
+**自发现入口**：
+- `GET  /`        → 服务自述 + 工具清单（程序一运行就能探）
+- `GET  /tools`   → 5 个工具的完整 JSON Schema
+
+| 工具 | 做什么 | 入参 |
+|------|--------|------|
+| `arlink_list_peers`  | 列出当前在线且 Token 匹配的对端设备 | 无 |
+| `arlink_send_message`| 发送文本消息到目标设备 | `target`(设备 key), `text` |
+| `arlink_send_file`   | 发送本地文件到目标设备 | `target`(设备 key), `file_path` |
+| `arlink_check_inbox` | 增量查收件箱（不重复拉） | `since`(游标, 首次 0) |
+| `arlink_get_alias`   | 查某设备 key 的别名（无则空串） | `device_key` |
+
+**AI 调用标准流程**：
+1. `arlink_list_peers` → 取在线设备的 `key` 作为后续 `target`。
+2. `arlink_send_message` / `arlink_send_file` → 发送。
+3. `arlink_check_inbox` → 首次 `since=0` 取全部；之后用返回里的 `latest_cursor` 只拉新消息。
+
+---
+
+## 5. HTTP AI 双向双工通道（Phase 7，端口 8221，需 Token）
+
+除了 MCP 封装，ARLink 还提供「裸」HTTP 双工通道，适合本机 Python 脚本等直接调用，
+让**两台电脑上的 AI 互相发送任意结构化 JSON 并实时接收**：
+
+- `POST /api/ai/send`
+  入参：`{ "to": "<device_key>", "data": <任意 JSON> }`
+  行为：经 iroh 双向流加密送达对端；ARLink 只负责送达，**不解析 `data`**。
+  返回：`{ "sent": true, "msg_id": "..." }`
+- `GET  /api/ai/inbox?since=N`
+  增量 AI 收件箱：`since=0` 返回全量，之后传上次返回的 `latest_cursor` 只取新消息。
+  返回：`{ "messages": [...], "latest_cursor": <N> }`
+- `GET  /events`（SSE）
+  订阅事件流。对端 AI 数据到达时推 `ai_message` 事件（含 `msg_id` / `from` / `data`），
+  订阅方零轮询实时接收。
+
+**典型双向对话**：A 机 `POST /api/ai/send` → B 机 `ai_message` SSE 实时收到 →
+B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，无公网暴露。
+
+---
+
+## 6. HTTP 全量 API（端口 8221，均需 Token）
+
+| 方法 | 路径 | 用途 | 关键参数 |
+|------|------|------|----------|
+| GET  | `/api/health` | 健康检查（**免 Token**） | 返回 device/hostname/version/pairing_code |
+| GET  | `/api/peers` | 列出所有已知设备（含离线） | — |
+| GET  | `/api/inbox` | 收件箱文件索引 | — |
+| POST | `/api/send` | 发送本地文件（按路径入队） | `path`, `to?`, `compress_force?` |
+| POST | `/api/upload` | 浏览器拖拽上传（原始字节，≤2GB） | `?name=文件名&to=设备` |
+| POST | `/api/message` | 发文本消息 | `to`, `text` |
+| POST | `/api/ai/send` | **AI 双向通道**：发任意 JSON 给对端 AI | `to`, `data` |
+| GET  | `/api/ai/inbox` | AI 增量收件箱 | `since` |
+| GET  | `/api/network/speed` | 实时网速快照 | — |
+| GET  | `/api/snapshot` | 采集本机系统快照 | — |
+| POST | `/api/snapshot/push` | 主动推送快照给对端 | `to` |
+| POST | `/api/connect` | 连接：IP 直连 或 配对码跨网 | `ip`/`tcp_port`/`api_port` 或 `pair_code` |
+| GET  | `/api/token` | Token 摘要（不泄露明文） | — |
+| POST | `/api/reconnect` | 重连所有离线设备 | — |
+| POST | `/api/scan` | 扫描局域网 /24 发现设备 | — |
+| POST | `/api/cleanup` | 清理收件箱 | `days=30` 或 `all=true` |
+| POST | `/api/reset` | 一键重置：清空所有已知设备 + `known_peers.json`，重新发现真实设备 | — |
+| GET/POST | `/api/aliases` | 获取 / 设置设备别名（存 `aliases.json`） | POST 体为 key→别名 映射 |
+| POST | `/api/reveal` | 在文件管理器定位文件（仅限 ARLink 数据目录内） | `path` |
+| GET  | `/api/inbox/file/:msg_id` | 取收件箱文件字节（图片内联显示） | `msg_id` |
+| GET  | `/events` | SSE 事件流（含 `ai_message` / peer 更新） | — |
+
+> WebUI 首页 `/` 与 `/index.html` 免 Token（由中间件处理），供浏览器直接打开。
+
+---
+
+## 7. CLI（需主程序已运行，默认连 8222）
+
+```bash
+arlink ai peers  [--json]                       # 先看谁在线，data.peers[].key 作 target
+arlink ai send   --target <key> --text <消息>    # 发消息
+arlink ai inbox  [--since N] [--json]           # 首次 since=0，之后用 data.latest_cursor
+arlink ai alias  --key <device_key>             # 查设备别名
+```
+退出码：成功 `0`，失败非 `0`（可直接 `if arlink ai send ...; then`）。
+
+---
+
+## 8. AI 自举路径（第一次接触本程序怎么探）
+
+1. `arlink --help` — 完整用法
+2. `GET http://127.0.0.1:8222/`     — 服务自述 + 工具清单
+3. `GET http://127.0.0.1:8222/tools` — 5 个工具的完整 JSON Schema
+
+---
+
+## 9. 常见问题
+
+- **连不上？** 确认双方都开了 ARLink；同网自动发现，跨网用配对码（不是 IP）。
+- **列表出现连不上的假设备？** 点 WebUI「♻️ 重置连接」（或 `POST /api/reset`），会清空死节点重新发现。
+- **消息/文件没收到？** 看对端「📥 收件箱」；AI 数据看 `GET /api/ai/inbox` 或订阅 `/events`。
+- **换了 WiFi / 网络抖动？** 存活探测会自动把掉线的设备置离线并重连，无需手动。
+- **文件太大？** 自动压缩传输，单文件建议 ≤2GB。
+- **跨网打不通？** 配对码走 iroh relay 穿网；确认配对码没复制错（前后别带空格）。
+
+---
+
+## 10. 数据目录
+
+默认 `~/.arlink/`（Mac / Linux）或 `C:\Users\你的用户名\.arlink\`（Windows）：
+- `known_peers.json` — 已知设备记忆（`/api/reset` 会清空它）
+- `aliases.json` — 设备别名
+- 收件箱文件 — 收到的文件落在此目录下，可在收件箱点「在文件管理器中显示」定位
