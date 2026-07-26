@@ -48,7 +48,7 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 .row{display:flex;flex-direction:column;gap:3px;max-width:78%}
 .row.peer{align-self:flex-start;align-items:flex-start}
 .row.me{align-self:flex-end;align-items:flex-end}
-.bubble{padding:11px 15px;border-radius:18px;font-size:16px;line-height:1.55;word-break:break-word}
+.bubble{padding:11px 15px;border-radius:18px;font-size:16px;line-height:1.55;word-break:break-word;user-select:text}
 .row.peer .bubble{background:var(--peer);border-top-left-radius:5px}
 .row.me .bubble{background:var(--me);border-top-right-radius:5px}
 .bubble .pending,.bubble .fail{font-size:11px;margin-left:6px;opacity:.8}
@@ -101,7 +101,7 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 .guide-card .primary{background:var(--me);color:#fff}
 .guide-card .secondary{background:#1e293b;color:var(--txt)}
 /* ── 邀请对话框 ── */
-#invite-overlay{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:90;align-items:center;justify-content:center}
+#invite-overlay{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:90;display:none;align-items:center;justify-content:center}
 #invite-dlg{width:min(460px,90%);background:var(--panel);border:1px solid #334155;border-radius:20px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
 #invite-dlg button{padding:10px 16px;border-radius:12px;border:none;font-size:13px;cursor:pointer}
 #invite-dlg .primary{background:var(--accent);color:#0f1419;font-weight:600}
@@ -120,6 +120,8 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 .sched-row input:focus{border-color:var(--accent)}
 .sched-row button{padding:8px 16px;border-radius:10px;border:none;background:var(--accent);color:#0f1419;font-weight:600;font-size:13px;cursor:pointer}
 .sched-item{display:flex;align-items:center;justify-content:space-between;padding:8px 6px;border-bottom:1px solid #1e293b;font-size:13px}
+/* ── 底部版权 ── */
+.app-footer{text-align:center;font-size:11px;color:var(--muted);padding:8px 16px 14px}
 .sched-item .icon-btn{background:none;border:none;font-size:14px;cursor:pointer;padding:4px;color:var(--muted)}
 .sched-item .icon-btn:hover{color:var(--err)}
 /* ── 连接面板分区 ── */
@@ -132,7 +134,7 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 .conn-hint{font-size:12px;color:var(--muted);margin-top:4px}
 </style>
 </head>
-<body draggable="true">
+<body>
 
 <div class="app" id="app">
   <div id="conn-banner">⚠️ 跟本地服务走散了…请确认程序还在运行，必要时重启。</div>
@@ -143,6 +145,7 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
     <div class="status-wrap">
       <span class="dot wait" id="status-dot"></span>
       <span id="peer-status">正在准备连接…</span>
+      <span class="code" id="code-val" title="你的邀请码，点击即可复制">--</span>
     </div>
     <div class="actions">
       <button class="text-btn accent" onclick="showInviteDlg()" title="点这里 → 复制邀请文本 → 发给好友，对方粘贴即可连通">✉️ 邀请</button>
@@ -170,6 +173,9 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
       </div>
       <div class="conn-section">
         <div class="conn-section-label" style="color:var(--muted)">🔧 高级选项（同WiFi手动连 / 旧版暗号）</div>
+        <div class="conn-line" style="font-size:12px;color:var(--muted)">
+          <span>本机IP: <span id="local-ip">检测中…</span>  · 端口: <span id="local-port">-</span></span>
+        </div>
         <div class="conn-line">
           <input type="text" id="connect-ip" placeholder="对方IP，如 192.168.1.5" onkeydown="if(event.key==='Enter')doManualConnect()" style="flex:1">
           <button onclick="doManualConnect()" title="填对方IP直连">本地直连</button>
@@ -208,6 +214,21 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
     <button class="send-btn" onclick="doSend()" title="发送消息">发送</button>
     <button class="icon-btn" onclick="toggleInbox()" title="收件箱" id="inbox-btn">📥</button>
   </div>
+
+  <div class="app-footer">ARLink v2.2 · 星TAP 出品 · 点对点加密  </div>
+</div>
+
+<div id="invite-overlay" onclick="closeInviteDlg(event)">
+  <div id="invite-dlg" onclick="event.stopPropagation()">
+    <h3 style="margin:0 0 8px 0;font-size:15px">📨 邀请好友</h3>
+    <p style="margin:0 0 12px 0;font-size:13px;color:var(--muted)">把下整段文字发给好友，对方收到后全选复制 → 打开 ARLink → 点「连接」→ 粘贴到输入框 → 自动连通。连上一次以后就不用了。</p>
+    <textarea id="invite-text" style="width:100%;height:100px;background:var(--panel);color:var(--txt);border:1px solid var(--peer);border-radius:8px;padding:10px;font-size:12px;font-family:var(--mono);resize:none;box-sizing:border-box;cursor:text" onclick="this.select()" onfocus="this.select()"></textarea>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="primary" onclick="copyInvite()" style="flex:1" id="invite-copy-btn">📋 复制邀请</button>
+      <button class="secondary" onclick="closeInviteDlg()">关闭</button>
+    </div>
+    <p style="margin:8px 0 0 0;font-size:12px;color:var(--muted);text-align:center" id="invite-copy-msg"></p>
+  </div>
 </div>
 
 <div id="guide-mask">
@@ -226,13 +247,52 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 <script>
 // ═══════════ 初始化 ═══════════
 const TOKEN=new URLSearchParams(location.search).get('token')||'';
-const MY_CODE=new URLSearchParams(location.search).get('code')||'--';
-const MY_NODE_ID=new URLSearchParams(location.search).get('node')||'';
+const MY_CODE=new URLSearchParams(location.search).get('code')||'__SERVER_CODE__';
+let MY_NODE_ID=new URLSearchParams(location.search).get('node')||'__SERVER_NODE_ID__';
 let PEERS=[],TARGET='',ALIASES={},INBOX=[],LATEST_CURSOR=0,failCount=0,FILE_PATHS=[];
 let bootPhase=0;
 
+let _healthCached=null; // v2.2.1: 缓存 /api/health 结果，避免重复 fetch
+
+// ═══════════ 剪贴板快捷键 ═══════════
+// macOS：Rust 侧已安装 NSMenu（Cut/Copy/Paste/Select All），由系统处理。
+// Windows：WRY 不转发 Ctrl+C/V，JS 层兜底（只用 execCommand，不 preventDefault）。
+if(!/Mac|iPhone|iPad/.test(navigator.platform)){
+  document.addEventListener('keydown', function(e){
+    if((e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey){
+      var k=e.key.toLowerCase();
+      if(k==='c'){ document.execCommand('copy'); }
+      else if(k==='v'){ document.execCommand('paste'); }
+      else if(k==='a'){ document.execCommand('selectAll'); }
+      else if(k==='x'){ document.execCommand('cut'); }
+    }
+  });
+}
+
+// ═══════════ 预加载健康信息（boot 函数前置） ═══════════
+(async function preloadHealth(){
+  try{
+    var r=await fetch('/api/health');
+    var d=await r.json();
+    _healthCached=d;
+    if(!MY_NODE_ID&&d.node_id) MY_NODE_ID=d.node_id;
+    if(d.local_ip) document.getElementById('local-ip').textContent=d.local_ip;
+    document.getElementById('local-port').textContent=d.tcp_port||'8120';
+  }catch(e){}
+})();
+
 document.querySelector('.guide-card h3').innerHTML='🚀 3 步开始使用 ARLink';
 document.querySelector('.guide-card .step:nth-child(2) b').textContent=MY_CODE;
+
+// 配对码显示 + 点击复制邀请
+const codeEl=document.getElementById('code-val');
+if(codeEl){
+  codeEl.textContent=MY_CODE;
+  codeEl.onclick=showInviteDlg;
+  codeEl.style.cursor='pointer';
+}
+
+// @@@ removed: fetchLocalIP() - merged into preloadHealth above
 
 (async function boot(){
   for(let i=0;i<120;i++){
@@ -264,7 +324,8 @@ function closeGuide(remind){
   if(remind) localStorage.setItem(GUIDE_KEY, Math.min(n+1,3));
   else localStorage.setItem(GUIDE_KEY,'99');
 }
-setTimeout(maybeShowGuide,900);
+// 启动不再自动弹引导——用户点右上角❓手动打开即可。
+// setTimeout(maybeShowGuide,900);
 
 // ═══════════ API ═══════════
 function api(path,opts={}){
@@ -283,12 +344,30 @@ function toggleConnPanel(){
 }
 
 // ═══════════ 邀请对话框 ═══════════
-function showInviteDlg(){
-  const alias=localStorage.getItem('my_alias')||document.querySelector('.chip.sel .name')?.textContent||'电脑';
-  const inviteText=document.getElementById('invite-text');
+async function showInviteDlg(){
+  var alias='电脑';
+  try{
+    alias=localStorage.getItem('my_alias')||(document.querySelector('.chip.sel .name')||{}).textContent||'电脑';
+  }catch(e){}
+  var inviteText=document.getElementById('invite-text');
+  // 确保 MY_NODE_ID 已就绪：URL/预加载可能还没完成，第一次点击时主动等 health API
+  if(!MY_NODE_ID){
+    if(_healthCached && _healthCached.node_id){
+      MY_NODE_ID=_healthCached.node_id;
+    }else{
+      try{
+        var r=await fetch('/api/health?token='+encodeURIComponent(TOKEN));
+        var d=await r.json();
+        _healthCached=d;
+        if(d.node_id) MY_NODE_ID=d.node_id;
+      }catch(e){}
+    }
+  }
   inviteText.value='【ARLink邀请】'+alias+' ('+MY_CODE+') 想和你连接\n复制整段 → 打开对方ARLink → 点「连接」→ 粘贴到输入框 → 自动连通\nar1:'+MY_CODE+':'+MY_NODE_ID;
   document.getElementById('invite-overlay').style.display='flex';
   document.getElementById('invite-copy-msg').textContent='';
+  inviteText.select();
+  try{ inviteText.setSelectionRange(0, 999999); }catch(e){}
 }
 function closeInviteDlg(ev){
   if(ev&&ev.target!==ev.currentTarget)return;
@@ -296,14 +375,13 @@ function closeInviteDlg(ev){
 }
 function copyInvite(){
   const ta=document.getElementById('invite-text');
-  ta.select(); ta.setSelectionRange(0,999999);
-  navigator.clipboard.writeText(ta.value).then(function(){
-    document.getElementById('invite-copy-msg').textContent='✓ 已复制！请微信/QQ发给好友';
-    document.getElementById('invite-copy-btn').textContent='✅ 已复制';
-    setTimeout(function(){
-      document.getElementById('invite-copy-btn').textContent='📋 复制邀请';
-    },3000);
-  }).catch(function(){document.getElementById('invite-copy-msg').textContent='❌ 复制失败，请手动选中文字复制';});
+  ta.select(); ta.setSelectionRange(0, 999999);
+  document.execCommand('copy');
+  document.getElementById('invite-copy-msg').textContent='✓ 已复制！请微信/QQ发给好友';
+  document.getElementById('invite-copy-btn').textContent='✅ 已复制';
+  setTimeout(function(){
+    document.getElementById('invite-copy-btn').textContent='📋 复制邀请';
+  },3000);
 }
 
 // ═══════════ 连接状态 ═══════════
@@ -449,7 +527,12 @@ function doSend(){
     api('/api/broadcast',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})})
       .then(d=>{
         const span=document.getElementById('p-'+msgId);
-        if(span){span.textContent='✓';if(span.parentElement)span.parentElement.title='已广播给 '+d.count+' 台设备';}
+        if(d.error){
+          if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title=d.error}
+          sysMsg('❌ '+d.error);
+        }else{
+          if(span){span.textContent='✓';if(span.parentElement)span.parentElement.title='已广播给 '+d.count+' 台设备';}
+        }
         if(d.error)sysMsg('❌ '+d.error);
       })
       .catch(()=>{
@@ -467,13 +550,17 @@ function doSend(){
   api('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,to:curTarget()})})
     .then(d=>{
       const span=document.getElementById('p-'+msgId);
-      if(span) span.textContent='✓';
-      if(d.error)sysMsg('❌ '+d.error);
+      if(d.error){
+        if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title=d.error}
+        sysMsg('❌ '+d.error);
+      }else{
+        if(span) span.textContent='✓';
+      }
     })
     .catch(()=>{
       const span=document.getElementById('p-'+msgId);
-      if(span){span.textContent='';span.className='fail';span.textContent='未送达';span.title='发送失败，可重试'}
-      sysMsg('发送失败，对方还在吗？');
+      if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title='发送失败，可重试'}
+      sysMsg('❌ 发送失败：对方可能不在线');
     });
 }
 function curTarget(){
@@ -497,10 +584,11 @@ async function nativeDrop(paths){
     sysMsg('📤 正在发送 '+name+'…');
     try{
       const r=await fetch('/api/send?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p,to:curTarget()})});
-      const txt=await r.text();let d={};try{d=JSON.parse(txt)}catch(_){/*非JSON为纯文本错误*/}
-      if(!r.ok)sysMsg('❌ '+name+'：'+(d.error||txt||'发送失败'));
-      else if(d.folder)sysMsg('📁 文件夹「'+d.folder+'」已打包，进入发送队列');
-    }catch(e){sysMsg('❌ '+name+' 没送出去');}
+      const txt=await r.text();let d={};try{d=JSON.parse(txt)}catch(_){}
+      if(!r.ok)sysMsg('❌ '+name+' 发送失败：'+(d.error||txt||'请重试'));
+      else if(d.folder)sysMsg('📁 '+d.folder+' 文件夹发送已启动');
+      // 小文件直接入队即开始传，不提“队列”
+    }catch(e){sysMsg('❌ '+name+' 没送出去，请重试');}
   }
 }
 async function onFiles(files){

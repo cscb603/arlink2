@@ -147,6 +147,8 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "api_port": state.api_port,
         "version": env!("CARGO_PKG_VERSION"),
         "pairing_code": state.pairing_code,
+        "node_id": state.iroh.node_id().to_string(),
+        "local_ip": state.local_ip,
     }))
 }
 

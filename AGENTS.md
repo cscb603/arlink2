@@ -1,6 +1,6 @@
-# ARLink v2 — AI / 开发者使用指南
+# ARLink v2.2 — AI / 开发者使用指南
 
-> 版本：v2.0（Mac / Windows 双端，Rust + iroh P2P）。
+> 版本：v2.2（Mac / Windows 双端，Rust + iroh P2P，2026-07-26）。
 > 本文件是给 AI 工具（如 WorkBuddy）和开发者消费的可执行契约，不是宣传稿。
 
 ---
@@ -96,6 +96,7 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | POST | `/api/send` | 发送本地文件**或文件夹**（按路径入队；目录自动 tar 归档，接收端自动解包还原为文件夹） | `path`, `to?`, `compress_force?` |
 | POST | `/api/upload` | 浏览器拖拽上传（原始字节，≤2GB） | `?name=文件名&to=设备` |
 | POST | `/api/message` | 发文本消息 | `to`, `text` |
+| POST | `/api/broadcast` | 📢 **v2.2** 群发消息给所有在线设备 | `text` |
 | POST | `/api/ai/send` | **AI 双向通道**：发任意 JSON 给对端 AI | `to`, `data` |
 | GET  | `/api/ai/inbox` | AI 增量收件箱 | `since` |
 | GET  | `/api/network/speed` | 实时网速快照 | — |
@@ -111,6 +112,10 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | POST | `/api/reveal` | 在文件管理器定位文件（仅限 ARLink 数据目录内） | `path` |
 | GET  | `/api/inbox/file/:msg_id` | 取收件箱文件字节（图片内联显示） | `msg_id` |
 | GET  | `/events` | SSE 事件流（含 `ai_message` / peer 更新） | — |
+| v2.2 新增 ||||
+| GET/POST | `/api/schedule` | 📅 获取/添加定时消息 | GET 返回列表；POST `{at: "HH:MM", repeat: "Daily"/"once", text}` |
+| DELETE | `/api/schedule/:id` | 📅 删除定时消息 | id 在路径中 |
+| GET  | `/api/network/speed` | ⚡ 实时网速 (MB/s) | — |
 
 > WebUI 首页 `/` 与 `/index.html` 免 Token（由中间件处理），供浏览器直接打开。
 
@@ -136,7 +141,16 @@ arlink ai alias  --key <device_key>             # 查设备别名
 
 ---
 
-## 9. 常见问题
+## 9. v2.2 新功能
+
+- **📢 群聊广播**：`POST /api/broadcast {text: "..."}`  一键发消息给所有在线设备
+- **⏰ 定时消息**：`POST /api/schedule {at: "09:00", repeat: "Daily", text: "..."}` WebUI ⏰ 按钮
+- **📊 进度条**：发送大文件时底部显示实时进度
+- **⌨️ 剪贴板**：macOS 内置 Edit 菜单（Cmd+C/V/A），Windows 用 Ctrl+C/V
+- **📁 拖拽文件夹**：整个文件夹拖进来自动打包发送
+- **🔍 本机 IP**：连接面板显示本机局域网 IP
+
+## 10. 常见问题
 
 - **连不上？** 确认双方都开了 ARLink；同网自动发现，跨网用配对码（不是 IP）。
 - **列表出现连不上的假设备？** 点 WebUI「♻️ 重置连接」（或 `POST /api/reset`），会清空死节点重新发现。
@@ -147,7 +161,7 @@ arlink ai alias  --key <device_key>             # 查设备别名
 
 ---
 
-## 10. 数据目录
+## 11. 数据目录
 
 默认 `~/.arlink/`（Mac / Linux）或 `C:\Users\你的用户名\.arlink\`（Windows）：
 - `known_peers.json` — 已知设备记忆（`/api/reset` 会清空它）

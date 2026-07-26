@@ -370,6 +370,7 @@ async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
         dedup: RwLock::new(dedup),
         iroh,
         pairing_code: pairing_code.clone(),
+        local_ip: crate::discover::local_ip(),
         scheduler: Arc::clone(&scheduler),
     });
 
@@ -628,6 +629,48 @@ fn load_window_icon() -> Option<tao::window::Icon> {
     tao::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
+/// macOS：给 app 安装 Edit 菜单（Cut/Copy/Paste/Select All），
+/// 让 WKWebView 响应系统剪贴板快捷键。WRY 文档明确要求自建 menu。
+#[cfg(all(target_os = "macos", feature = "webui"))]
+fn install_edit_menu() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send, sel};
+    use objc2_foundation::NSString;
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        // 主菜单栏
+        let menubar: *mut AnyObject = msg_send![class!(NSMenu), new];
+        // Edit 菜单项
+        let edit_item: *mut AnyObject = msg_send![class!(NSMenuItem), new];
+        let edit_title = NSString::from_str("Edit");
+        let _: () = msg_send![edit_item, setTitle: &*edit_title];
+        // Edit 子菜单
+        let edit_menu: *mut AnyObject = msg_send![class!(NSMenu), new];
+        let _: () = msg_send![edit_menu, setTitle: &*edit_title];
+        let items = [
+            ("Cut", "x", sel!(cut:)),
+            ("Copy", "c", sel!(copy:)),
+            ("Paste", "v", sel!(paste:)),
+            ("Select All", "a", sel!(selectAll:)),
+        ];
+        for (title, key, action) in items {
+            let item: *mut AnyObject = msg_send![class!(NSMenuItem), new];
+            let t = NSString::from_str(title);
+            let _: () = msg_send![item, setTitle: &*t];
+            let _: () = msg_send![item, setAction: action];
+            let k = NSString::from_str(key);
+            let _: () = msg_send![item, setKeyEquivalent: &*k];
+            let _: () = msg_send![edit_menu, addItem: item];
+        }
+        let _: () = msg_send![edit_item, setSubmenu: edit_menu];
+        let _: () = msg_send![menubar, addItem: edit_item];
+        let _: () = msg_send![app, setMainMenu: menubar];
+    }
+}
+
+#[cfg(not(all(target_os = "macos", feature = "webui")))]
+fn install_edit_menu() {}
+
 fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_id_str: &str) -> error::Result<()> {
     use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoop, EventLoopBuilder}, window::WindowBuilder};
     use wry::WebViewBuilder;
@@ -640,6 +683,7 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
         Drop(Vec<std::path::PathBuf>),
     }
 
+    install_edit_menu();
     let loader = LOADER_TEMPLATE
         .replace("__PORT__", &api_port.to_string())
         .replace("__TOKEN__", token)
@@ -662,6 +706,7 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
     let wv = WebViewBuilder::new()
         .with_html(&loader)
         .with_devtools(false)
+        .with_clipboard(true)
         // 拦截原生拖放：拿到真实文件系统路径后注入 JS，由前端结合「当前选中目标」
         // 调 /api/send（文件夹自动 tar、大文件零拷贝分块，均不过浏览器内存）。
         // 返回 true = 消费事件，阻止 WebView 默认的 dataTransfer 流程（拿不到路径且不支持文件夹）。

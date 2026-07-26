@@ -1111,3 +1111,8 @@ pub async fn load_known_peers(state: &Arc<AppState>) {
         }
     }
 }
+
+/// 公开的本机 IP 获取（返回字符串，失败回退 127.0.0.1）。
+pub fn local_ip() -> String {
+    local_ipv4().map(|ip| ip.to_string()).unwrap_or_else(|| "127.0.0.1".to_string())
+}

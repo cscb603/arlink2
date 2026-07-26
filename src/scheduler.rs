@@ -95,7 +95,6 @@ impl Scheduler {
         let hhmm = now.format("%H:%M").to_string();
 
         let mut to_execute = Vec::new();
-        let mut to_delete = Vec::new();
         {
             let tasks = self.tasks.read().await;
             for task in tasks.iter() {
@@ -112,18 +111,20 @@ impl Scheduler {
                     continue;
                 }
                 to_execute.push(task.clone());
-                if matches!(task.repeat, RepeatMode::Once) {
-                    to_delete.push(task.id.clone());
-                }
             }
         }
 
         let mut executed = 0usize;
+        let mut to_delete = Vec::new();
         for task in &to_execute {
             if let Err(e) = crate::peer::send_message(state, &task.to, &task.text).await {
                 tracing::warn!("定时消息发送失败 (to={}): {e}", task.to);
             } else {
                 executed += 1;
+                // 一次性任务发送成功后标记删除
+                if matches!(task.repeat, RepeatMode::Once) {
+                    to_delete.push(task.id.clone());
+                }
                 // 更新 last_sent_date
                 if matches!(task.repeat, RepeatMode::Daily) {
                     let mut w = self.tasks.write().await;
@@ -135,7 +136,7 @@ impl Scheduler {
             }
         }
 
-        // 一次性任务执行后删除
+        // 一次性任务发送成功后删除
         for id in &to_delete {
             self.remove(id).await;
         }
