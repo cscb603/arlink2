@@ -687,6 +687,8 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
 
     /// 原生拖放 → 事件循环用户事件（v2.1 P0：拖文件夹/大文件拿真实路径，
     /// 走 /api/send 零拷贝管道，不再经浏览器内存上传）。
+    /// Windows 不注册原生拖放（见下方 WebViewBuilder 处说明），故不构造这些变体。
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     enum UserEvent {
         DragEnter,
         DragLeave,
@@ -713,33 +715,41 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
         window.set_outer_position(tao::dpi::PhysicalPosition::new(o.x+((s.width as i32)-(w.width as i32)).max(0)/2,o.y+((s.height as i32)-(w.height as i32)).max(0)/2));
     }
     window.set_visible(true);
-    let wv = WebViewBuilder::new()
+    let wv_builder = WebViewBuilder::new()
         .with_html(&loader)
         .with_devtools(false)
-        .with_clipboard(true)
-        // 拦截原生拖放：拿到真实文件系统路径后注入 JS，由前端结合「当前选中目标」
-        // 调 /api/send（文件夹自动 tar、大文件零拷贝分块，均不过浏览器内存）。
-        // 返回 true = 消费事件，阻止 WebView 默认的 dataTransfer 流程（拿不到路径且不支持文件夹）。
-        .with_drag_drop_handler(move |e| {
-            use wry::DragDropEvent as D;
-            match e {
-                D::Enter { .. } => { let _ = proxy.send_event(UserEvent::DragEnter); }
-                D::Leave => { let _ = proxy.send_event(UserEvent::DragLeave); }
-                D::Drop { paths, .. } => { let _ = proxy.send_event(UserEvent::Drop(paths)); }
-                _ => {}
-            }
-            // macOS：消费事件走原生路径（拿到真实文件系统路径，支持文件夹 tar / 大文件零拷贝）。
-            // Windows：返回 false 让 WebView2 内 HTML5 drag-drop 生效——
-            //   wry 0.47 在 WebView2 上的 DragDropEvent::Drop 不触发，原生路径失效；
-            //   不消费则 WebView 走默认处理，前端 document 的 drop 监听（index.html:765）
-            //   接手，走 /api/upload 发文件内容，至少让「拖文件」可用。
-            //   （文件夹拖拽在 WebView2 下仍受限，请用左下角附件按钮发文件夹。）
-            #[cfg(not(target_os = "windows"))]
-            { true }
-            #[cfg(target_os = "windows")]
-            { false }
-        })
-        .build(&window)?;
+        .with_clipboard(true);
+
+    // ── 拖放按平台分流：Windows 必须「完全不注册」handler ──────────────────────
+    // wry 0.47 的 WebView2 后端只要收到 drag_drop_handler，就会在建 WebView 时
+    // 无条件执行 SetAllowExternalDrop(false)
+    //   （wry-0.47.2/src/webview2/mod.rs:142，注释原文
+    //     "Disable file drops, so our handler can capture it"）
+    // 此后 WebView2 拒收一切外部拖放 —— 前端连 dragover 都收不到，鼠标显示禁止符号。
+    // 而 wry 自己那套接管同样不成立：它在 WebView 创建瞬间用 EnumChildWindows 往
+    // 子窗口注册 IDropTarget，但 WebView2 是异步初始化，此刻渲染子窗口尚未生成，
+    // 注册落空 → DragDropEvent::Drop 永不触发。两头落空 = Windows 拖拽全废。
+    // ⚠️ 闭包返回 false 救不回来：AllowExternalDrop 在建 WebView 时就已关闭，
+    //    与返回值无关 —— 唯一解是根本不调用 with_drag_drop_handler。
+    // Windows 下改由前端 HTML5 drop 接手（webui/index.html 的 dragover/drop 监听
+    // → onFiles → /api/upload）。代价：拿不到真实路径，拖文件夹受限，改用附件按钮。
+    #[cfg(not(target_os = "windows"))]
+    let wv_builder = wv_builder.with_drag_drop_handler(move |e| {
+        use wry::DragDropEvent as D;
+        match e {
+            D::Enter { .. } => { let _ = proxy.send_event(UserEvent::DragEnter); }
+            D::Leave => { let _ = proxy.send_event(UserEvent::DragLeave); }
+            D::Drop { paths, .. } => { let _ = proxy.send_event(UserEvent::Drop(paths)); }
+            _ => {}
+        }
+        // macOS/Linux：消费事件走原生路径，拿到真实文件系统路径，由前端结合
+        // 「当前选中目标」调 /api/send（文件夹自动 tar、大文件零拷贝分块）。
+        true
+    });
+    #[cfg(target_os = "windows")]
+    let _ = proxy; // Windows 不注册原生拖放，proxy 无消费者
+
+    let wv = wv_builder.build(&window)?;
     event_loop.run(move |event,_,control_flow| {
         *control_flow=ControlFlow::Wait;
         match event {
