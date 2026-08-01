@@ -24,7 +24,7 @@ use iroh::{
 use serde_json::json;
 
 use crate::message::{Envelope, MsgType, read_frame, write_frame};
-use crate::state::{AppState, SseEvent};
+use crate::state::{AppState, LogEntry, SseEvent};
 
 /// v2.2: 重导出 Connection 类型，供 peer.rs 多流接收使用。
 pub use iroh::endpoint::Connection;
@@ -465,6 +465,19 @@ impl ProtocolHandler for AiHandler {
                 "ai_message",
                 json!({"from": env.from, "data": data, "msg_id": env.msg_id}),
             ));
+            // ARLink Agent Link：AI JSON 帧落盘，供 AI 经 `agent recv` 增量轮询
+            state
+                .push_agent_log(LogEntry {
+                    msg_id: env.msg_id.clone(),
+                    from_device: env.from.clone(),
+                    to_device: state.device.clone(),
+                    ts: chrono::Utc::now().timestamp(),
+                    kind: "ai".to_string(),
+                    reply_to: None,
+                    body: serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string()),
+                    cursor: 0,
+                })
+                .await;
             // 回执帧（Ack 语义，带原 msg_id）；写发送半流，不阻塞后续读。
             let mut ack =
                 Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);

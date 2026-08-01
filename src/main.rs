@@ -96,6 +96,7 @@ struct Args {
     device: String,
     connect: Option<String>,
     no_browser: bool,
+    agent_link: bool,
 }
 
 fn parse_args() -> Args {
@@ -106,6 +107,7 @@ fn parse_args() -> Args {
         device: default_device(),
         connect: None,
         no_browser: false,
+        agent_link: false,
     };
     let mut it = std::env::args().skip(1);
     // AI CLI 子命令：arlink2 ai send/inbox/peers/alias
@@ -137,6 +139,7 @@ fn parse_args() -> Args {
             }
             "--connect" => args.connect = it.next(),
             "--no-browser" => args.no_browser = true,
+            "--agent-link" => args.agent_link = true,
             "-h" | "--help" => {
                 print_help();
                 std::process::exit(0);
@@ -156,6 +159,7 @@ fn print_help() {
          arlink [--token <字符串>] [--tcp-port N] [--api-port N] [--device mac|win] [--connect IP:PORT] [--no-browser]\n\
          已内置默认 token，双击即用、两端自动互通；多组隔离可加 --token <自定义>。\n\
          --no-browser: 无窗口纯服务模式（服务器/AI 场景）。\n\
+         --agent-link: AI 互通专用 headless 模式，无窗口无浏览器、仅跑服务（落盘日志 + MCP 8222 可轮询）。\n\
          \n\
          ── AI 用（CLI 子命令，纯 JSON 输出、无弹窗；需主程序已在运行）──\n\
          arlink ai peers  [--json]                          # 列出在线设备（拿 target key）\n\
@@ -237,6 +241,10 @@ fn main() -> error::Result<()> {
         .init();
 
     let mut args = parse_args();
+    // Agent Link：纯后台 headless 模式，抑制窗口与浏览器，仅跑服务（MCP 8222 可用）
+    if args.agent_link {
+        args.no_browser = true;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -365,6 +373,8 @@ async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
         peers: RwLock::new(std::collections::HashMap::new()),
         inbox_index: RwLock::new(VecDeque::new()),
         inbox_cursor: AtomicU64::new(0),
+        agent_log: RwLock::new(VecDeque::new()),
+        agent_cursor: AtomicU64::new(0),
         shutdown: shutdown.clone(),
         sse: sse_tx,
         dedup: RwLock::new(dedup),
@@ -999,9 +1009,50 @@ fn run_ai_cli(args: Vec<String>) {
                     None => return Err("用法: arlink2 ai alias --key <device_key>".to_string()),
                 }
             }
+            "agent" => {
+                // ARLink Agent Link：AI 互通落盘日志的 CLI 入口
+                let kind = body_args.first().map(|s| s.as_str()).unwrap_or("");
+                match kind {
+                    "recv" => {
+                        let since = body_args.iter().position(|a| a == "--since").and_then(|i| body_args.get(i + 1)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                        let b = serde_json::json!({"since": since});
+                        let resp = ureq::post(&format!("{base}/agent_recv")).send_json(&b).map_err(|e| format!("请求失败: {e}"))?;
+                        let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                        if j["status"] == "error" { return Err(j["error"].as_str().unwrap_or("未知错误").to_string()); }
+                        if json_flag { println!("{}", serde_json::to_string_pretty(&j).unwrap()); }
+                        else {
+                            let msgs = j["data"]["messages"].as_array().cloned().unwrap_or_default();
+                            for m in &msgs { println!("[{}] {}: {}", m["cursor"], m["from_device"], m["body"]); }
+                            println!("--- 共 {} 条, latest_cursor: {}", msgs.len(), j["data"]["latest_cursor"]);
+                        }
+                    }
+                    "ack" => {
+                        let id = body_args.iter().position(|a| a == "--id").and_then(|i| body_args.get(i + 1));
+                        match id {
+                            Some(i) => {
+                                let b = serde_json::json!({"msg_id": i});
+                                let resp = ureq::post(&format!("{base}/agent_ack")).send_json(&b).map_err(|e| format!("请求失败: {e}"))?;
+                                let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                                if j["status"] == "error" { return Err(j["error"].as_str().unwrap_or("未知错误").to_string()); }
+                                println!("已标记已读: {}", i);
+                            }
+                            None => return Err("用法: arlink2 ai agent ack --id <msg_id>".to_string()),
+                        }
+                    }
+                    "log" => {
+                        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| String::new());
+                        let path = std::path::Path::new(&home).join(".arlink/agent-log.jsonl");
+                        match std::fs::read_to_string(&path) {
+                            Ok(s) => { for line in s.lines().rev().take(20) { println!("{line}"); } }
+                            _ => println!("(无 agent 日志)"),
+                        }
+                    }
+                    _ => return Err("用法: arlink2 ai agent <recv|ack|log> [--since N] [--id <msg_id>]".to_string()),
+                }
+            }
             _ => {
                 return Err(format!(
-                    "未知子命令: {sub}。支持: send, inbox, peers, alias"
+                    "未知子命令: {sub}。支持: send, inbox, peers, alias, agent"
                 ));
             }
         }

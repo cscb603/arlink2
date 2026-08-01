@@ -23,6 +23,8 @@ pub async fn serve_mcp(state: Arc<AppState>, port: u16) -> anyhow::Result<()> {
         .route("/check_inbox", post(handle_check_inbox))
         .route("/list_peers", get(handle_list_peers))
         .route("/get_alias", post(handle_get_alias))
+        .route("/agent_recv", post(handle_agent_recv))
+        .route("/agent_ack", post(handle_agent_ack))
         .with_state(state.clone());
 
     let send_msg_schema = json!({
@@ -58,6 +60,19 @@ pub async fn serve_mcp(state: Arc<AppState>, port: u16) -> anyhow::Result<()> {
         },
         "required": ["device_key"]
     });
+    let agent_recv_schema = json!({
+        "type": "object",
+        "properties": {
+            "since": {"type": "integer", "description": "游标值，只返回之后的新 AI 互通消息（首次填 0）"}
+        }
+    });
+    let agent_ack_schema = json!({
+        "type": "object",
+        "properties": {
+            "msg_id": {"type": "string", "description": "要标记已读的原消息 msg_id"}
+        },
+        "required": ["msg_id"]
+    });
 
     McpServer::new(
         "arlink-ai",
@@ -88,6 +103,16 @@ pub async fn serve_mcp(state: Arc<AppState>, port: u16) -> anyhow::Result<()> {
         "arlink_get_alias",
         "查询某个设备 key 的别名。没设别名返回空字符串。",
         alias_schema,
+    ))
+    .tool(Tool::new(
+        "arlink_agent_recv",
+        "增量查询 AI 互通日志（文本/AI 帧落盘记录）。since=0 返回全部，之后传返回的最新 cursor 只查新消息。供 AI 可靠轮询对端消息，无需依赖 SSE。",
+        agent_recv_schema,
+    ))
+    .tool(Tool::new(
+        "arlink_agent_ack",
+        "标记某条 AI 互通消息为已读，向对端回执。body 传 msg_id。",
+        agent_ack_schema,
     ))
     .merge(biz)
     .serve("127.0.0.1", port)
@@ -199,6 +224,43 @@ async fn handle_get_alias(
     }
     let alias = read_alias(&state, key).await;
     ok(json!({"device_key": key, "alias": alias}))
+}
+
+/// POST /agent_recv — 增量查询 AI 互通日志（落盘文本/AI 帧）
+async fn handle_agent_recv(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let since = body.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
+    let messages = state.query_agent_log(since).await;
+    let latest_cursor = state
+        .agent_cursor
+        .load(std::sync::atomic::Ordering::Relaxed);
+    ok(json!({"messages": messages, "latest_cursor": latest_cursor}))
+}
+
+/// POST /agent_ack — 标记已读（本地记录回执）
+async fn handle_agent_ack(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let msg_id = body.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
+    if msg_id.is_empty() {
+        return err("msg_id 不能为空");
+    }
+    state
+        .push_agent_log(crate::state::LogEntry {
+            msg_id: uuid::Uuid::new_v4().to_string(),
+            from_device: state.device.clone(),
+            to_device: state.device.clone(),
+            ts: chrono::Utc::now().timestamp(),
+            kind: "read".to_string(),
+            reply_to: Some(msg_id.to_string()),
+            body: String::new(),
+            cursor: 0,
+        })
+        .await;
+    ok(json!({"acked": msg_id}))
 }
 
 async fn read_alias(state: &Arc<AppState>, key: &str) -> String {

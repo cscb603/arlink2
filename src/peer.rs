@@ -10,7 +10,7 @@ use crate::message::{
 };
 use crate::netprobe::{self};
 use crate::pipe::TransferTask;
-use crate::state::{AppState, InboxEntry, PeerInfo, SseEvent};
+use crate::state::{AppState, InboxEntry, LogEntry, PeerInfo, SseEvent};
 use anyhow::{Context, bail};
 use iroh::endpoint::Connection;
 use serde_json::json;
@@ -120,6 +120,19 @@ async fn handle_conn(
                     "message",
                     json!({"from": env.from, "text": text, "msg_id": env.msg_id}),
                 ));
+                // ARLink Agent Link：文本帧落盘，供 AI 经 `agent recv` 增量轮询
+                state
+                    .push_agent_log(LogEntry {
+                        msg_id: env.msg_id.clone(),
+                        from_device: env.from.clone(),
+                        to_device: state.device.clone(),
+                        ts: chrono::Utc::now().timestamp(),
+                        kind: "text".to_string(),
+                        reply_to: None,
+                        body: text.clone(),
+                        cursor: 0,
+                    })
+                    .await;
                 let ack =
                     Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
                 write_frame(&mut stream, &ack, &[]).await?;
@@ -131,6 +144,19 @@ async fn handle_conn(
                     "group_message",
                     json!({"from": env.from, "text": text, "msg_id": env.msg_id}),
                 ));
+                // ARLink Agent Link：群聊文本也落盘（kind="text"）
+                state
+                    .push_agent_log(LogEntry {
+                        msg_id: env.msg_id.clone(),
+                        from_device: env.from.clone(),
+                        to_device: state.device.clone(),
+                        ts: chrono::Utc::now().timestamp(),
+                        kind: "text".to_string(),
+                        reply_to: None,
+                        body: text.clone(),
+                        cursor: 0,
+                    })
+                    .await;
                 // 群聊消息不入收件箱——仅在 SSE 实时广播
                 let ack =
                     Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);

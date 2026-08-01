@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{RwLock, broadcast};
 use tokio_util::sync::CancellationToken;
+use std::io::Write;
 
 /// SSE 广播通道容量（§2.9）。
 pub const SSE_CAPACITY: usize = 256;
@@ -84,6 +85,32 @@ pub struct InboxEntry {
     pub cursor: u64,
 }
 
+/// AI 互通日志条目（ARLink Agent Link，v2.3 起）。
+///
+/// 文本 / AI 帧接收后落盘到 `~/.arlink/agent-log.jsonl`，供 AI 经
+/// `agent recv` 增量轮询——根治 v2.2 及之前「文本只推 SSE 不落盘、
+/// 非 SSE 客户端收不到」的缺陷（2026-08 跨机对话踩坑）。
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEntry {
+    /// 传输 msg_id（文本帧取自 Message，AI 帧取自 Ai 信封）。
+    pub msg_id: String,
+    /// 来源设备标识（如 "win"）。
+    pub from_device: String,
+    /// 目标设备标识（本机，如 "mac"）。
+    pub to_device: String,
+    /// 接收 Unix 秒。
+    pub ts: i64,
+    /// 类型：`"text"`（纯文本）/ `"ai"`（AI JSON 信封）/ `"read"`（已读回执）。
+    pub kind: String,
+    /// 关联的原消息 id（已读回执用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// 消息体（文本原文或 AI 信封 JSON 字符串）。
+    pub body: String,
+    /// 增量查询游标（自动递增，monotonic）。
+    pub cursor: u64,
+}
+
 /// SSE 事件（`event: data`）。
 #[derive(Debug, Clone, Serialize)]
 pub struct SseEvent {
@@ -129,6 +156,10 @@ pub struct AppState {
     pub inbox_index: RwLock<VecDeque<InboxEntry>>,
     /// 收件箱自动递增游标。
     pub inbox_cursor: AtomicU64,
+    /// AI 互通日志索引（bounded，上限 1000 条）。
+    pub agent_log: RwLock<VecDeque<LogEntry>>,
+    /// AI 互通日志自动递增游标。
+    pub agent_cursor: AtomicU64,
     /// 全局关闭信号。
     pub shutdown: CancellationToken,
     /// SSE 广播发送端。
@@ -144,6 +175,15 @@ pub struct AppState {
     pub local_ip: String,
     /// v2.2: 定时消息调度器。
     pub scheduler: Arc<crate::scheduler::Scheduler>,
+}
+
+/// 纯函数：从 AI 互通日志中筛选 `cursor > since` 的条目（增量轮询临界点）。
+///
+/// 单独抽出便于单测，避免依赖完整 `AppState`（含 iroh 端点等重型字段）。
+/// 与收件箱 `query_inbox` 同构：`cursor` 从 1 起（`push` 用 `fetch_add(1)+1`），
+/// 因此 `since=0` 必返回全部（含首条 cursor=1），修复 off-by-one 类缺陷。
+pub fn filter_agent_log_since(log: &std::collections::VecDeque<LogEntry>, since: u64) -> Vec<LogEntry> {
+    log.iter().filter(|e| e.cursor > since).cloned().collect()
 }
 
 impl AppState {
@@ -175,6 +215,33 @@ impl AppState {
     pub async fn query_inbox(&self, since: u64) -> Vec<InboxEntry> {
         let idx = self.inbox_index.read().await;
         idx.iter().filter(|e| e.cursor > since).cloned().collect()
+    }
+
+    /// 推一条 AI 互通日志（自动分配 cursor，超 1000 条移除最旧）。
+    ///
+    /// 同时 append 到 `~/.arlink/agent-log.jsonl`（每行一条 JSON，原子写），
+    /// 进程重启后仍可被 `agent recv` 取到。
+    pub async fn push_agent_log(&self, mut entry: LogEntry) {
+        entry.cursor = self.agent_cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut log = self.agent_log.write().await;
+        log.push_back(entry.clone());
+        if log.len() > 1000 {
+            log.pop_front();
+        }
+        drop(log);
+        // 落盘：append 到 ~/.arlink/agent-log.jsonl（原子写，逐行 JSON）
+        let path = self.dirs.root.join("agent-log.jsonl");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+            && let Ok(json) = serde_json::to_string(&entry)
+        {
+            let _ = writeln!(f, "{}", json);
+        }
+    }
+
+    /// 增量查询 AI 互通日志（返回 cursor > since 的条目）。
+    pub async fn query_agent_log(&self, since: u64) -> Vec<LogEntry> {
+        let log = self.agent_log.read().await;
+        filter_agent_log_since(&log, since)
     }
 
     /// 选择发送目标对端。
@@ -306,5 +373,58 @@ mod tests {
         let a = peer("0.0.0.0", 0, "node_aaaa");
         let b = peer("0.0.0.0", 0, "node_bbbb");
         assert_ne!(a.key(), b.key());
+    }
+
+    // ── Agent Link 落盘日志增量轮询临界点（Phase 5.1）──
+    fn log_entry(cursor: u64) -> LogEntry {
+        LogEntry {
+            msg_id: format!("m{cursor}"),
+            from_device: "win".into(),
+            to_device: "mac".into(),
+            ts: 0,
+            kind: "text".into(),
+            reply_to: None,
+            body: format!("body{cursor}"),
+            cursor,
+        }
+    }
+
+    #[test]
+    fn agent_log_since_zero_returns_all() {
+        // 首条 cursor=1，since=0 必须全返回（off-by-one 回归：旧实现 cursor 从 0 起会漏首条）。
+        let mut log = std::collections::VecDeque::new();
+        for c in 1..=3 {
+            log.push_back(log_entry(c));
+        }
+        let got = filter_agent_log_since(&log, 0);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].cursor, 1);
+        assert_eq!(got[2].cursor, 3);
+    }
+
+    #[test]
+    fn agent_log_since_excludes_prior() {
+        // since=N 只返回 cursor > N 的条目。
+        let mut log = std::collections::VecDeque::new();
+        for c in 1..=5 {
+            log.push_back(log_entry(c));
+        }
+        assert_eq!(filter_agent_log_since(&log, 1).len(), 4); // 2,3,4,5
+        assert_eq!(filter_agent_log_since(&log, 3).len(), 2); // 4,5
+        assert_eq!(filter_agent_log_since(&log, 5).len(), 0); // 边界：等于最大 cursor → 空
+        assert_eq!(filter_agent_log_since(&log, 99).len(), 0); // 远超 → 空
+    }
+
+    #[test]
+    fn agent_log_since_between_cursors() {
+        // since 落在两条记录之间，精确返回其后部分。
+        let mut log = std::collections::VecDeque::new();
+        for c in [1u64, 2, 4, 7] {
+            log.push_back(log_entry(c));
+        }
+        let got = filter_agent_log_since(&log, 3);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].cursor, 4);
+        assert_eq!(got[1].cursor, 7);
     }
 }
