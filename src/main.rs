@@ -728,7 +728,16 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
                 D::Drop { paths, .. } => { let _ = proxy.send_event(UserEvent::Drop(paths)); }
                 _ => {}
             }
-            true
+            // macOS：消费事件走原生路径（拿到真实文件系统路径，支持文件夹 tar / 大文件零拷贝）。
+            // Windows：返回 false 让 WebView2 内 HTML5 drag-drop 生效——
+            //   wry 0.47 在 WebView2 上的 DragDropEvent::Drop 不触发，原生路径失效；
+            //   不消费则 WebView 走默认处理，前端 document 的 drop 监听（index.html:765）
+            //   接手，走 /api/upload 发文件内容，至少让「拖文件」可用。
+            //   （文件夹拖拽在 WebView2 下仍受限，请用左下角附件按钮发文件夹。）
+            #[cfg(not(target_os = "windows"))]
+            { true }
+            #[cfg(target_os = "windows")]
+            { false }
         })
         .build(&window)?;
     event_loop.run(move |event,_,control_flow| {
