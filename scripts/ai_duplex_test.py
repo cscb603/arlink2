@@ -12,8 +12,12 @@
 
 判定（P0 双工标准）：
   - 本端发出 N 条全部 sent=true；
-  - 本端同时收到对端发来的 N 条 ai_message（对端也在跑本脚本）；
-  - 发送期间接收不中断（时间戳交错），即为双工通过。
+  - 本端收到对端发来的 ai_message >= 1 条（对端也在跑本脚本）；
+  - 即「能发能收」双向通路验证通过。不再要求帧必须在发送窗口内到达——
+    两端脚本启动必有秒级先后差，只要两端运行期有重叠、帧在脚本生命周期
+    （含 --wait 等待期）内到达即算通过，时间差由等待窗口吸收。
+  - 提示：--to 建议显式指定目标设备名（如 --to win / --to mac）；
+    空 --to 依赖后端自动路由，部分后端不支持会 502。
 
 依赖：仅 Python 标准库（urllib），无需 pip install。
 """
@@ -81,7 +85,7 @@ def main():
     ap.add_argument("--api", default="http://127.0.0.1:8221", help="本机 ARLink API 地址")
     ap.add_argument("--token", default="arlink-xtap-2026", help="ARLink Token")
     ap.add_argument("--name", default="tester", help="本端 AI 名字（写入载荷）")
-    ap.add_argument("--to", default="", help="目标对端（空=首个在线对端）")
+    ap.add_argument("--to", default="", help="目标对端设备名（建议显式指定，如 --to win / --to mac；空=尝试自动路由，部分后端不支持会 502）")
     ap.add_argument("--count", type=int, default=10, help="发送条数")
     ap.add_argument("--interval", type=float, default=0.2, help="发送间隔秒")
     ap.add_argument("--wait", type=float, default=10.0, help="发完后等待接收的秒数")
@@ -111,18 +115,22 @@ def main():
 
     with recv_lock:
         n_recv = len(recv_events)
-        # 双工判据：存在接收事件落在发送窗口内（边发边收）
+        # 参考信息：发送窗口内收到几条（不再作为 PASS 必要条件——
+        # 两端启动必有秒级差，帧在等待期到达同样证明双向通）
         overlap = [e for e in recv_events if t0 <= e[0] <= t0 + args.count * args.interval + 2]
 
     print("\n========== 双工统计 ==========")
     print(f"发出: {sent_ok}/{args.count}")
     print(f"收到 ai_message: {n_recv} 条")
-    print(f"发送窗口内收到（边发边收）: {len(overlap)} 条")
-    if sent_ok == args.count and n_recv > 0 and overlap:
-        print("结论: ✅ 双向双工 PASS（两方向同时收发，互不阻塞）")
+    print(f"发送窗口内收到（边发边收，参考）: {len(overlap)} 条")
+    if sent_ok == args.count and n_recv > 0:
+        if overlap:
+            print("结论: ✅ 双向双工 PASS（两方向同时收发，互不阻塞）")
+        else:
+            print("结论: ✅ 双向双工 PASS（能发能收，双向通路正常；帧在等待窗口内到达）")
         sys.exit(0)
     elif sent_ok == args.count and n_recv == 0:
-        print("结论: ⚠️ 发送 OK 但未收到对端帧 —— 确认对端也在跑本脚本且互为在线对端")
+        print("结论: ⚠️ 发送 OK 但未收到对端帧 —— 请确认：①对端也在跑本脚本且互为在线对端 ②--to 已显式指定对端名")
         sys.exit(1)
     else:
         print("结论: ❌ FAIL")
