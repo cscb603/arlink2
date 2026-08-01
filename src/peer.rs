@@ -28,6 +28,16 @@ const PARALLEL_STREAMS: usize = 4;
 /// 触发并行的最小文件字节（>256MB）。
 const PARALLEL_MIN_SIZE: u64 = 256 * 1024 * 1024;
 
+/// 接收端主循环空闲超时：两路（stream0 / 并行流 channel）都这么久没分片到达，
+/// 判定对端已异常消失，退出并保留 tmp 断点（下次可续传），避免任务永久挂起。
+const RECV_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// 发送端等待接收端最终 Ack/Nack 的超时。
+///
+/// 接收端拿到最后一片后还要做「合并 + BLAKE3 全量校验 + 落盘（大文件夹还要解 tar）」，
+/// 慢盘上可能耗时较久，故给到 120s；但绝不能像旧实现那样无限等待——
+/// 一旦对端异常，整条发送队列会被永久卡死，后续文件全部发不出去。
+const ACK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// 建立 TCP 连接并设置 keepalive（Windows 下 NAT 保活特别重要）。
 ///
 /// v2.0 保留：Phase 6 后消息/文件/快照/测速客户端均改走 iroh，本 helper 暂无调用者，
@@ -393,6 +403,23 @@ pub(crate) async fn recv_file_iroh(
     recv_one(&tmp_dir, &mut meta, &first_env, &first_pl).await?;
     emit_progress(state, &meta.msg_id, meta.received_chunks.len() as u32, total, first_env.size);
 
+    // ⚠️ 首帧即收齐 → 必须立刻收尾，绝不能进下面的 select! 等下一帧。
+    //
+    // 死锁根因（v2.2 线上故障）：串行发送端写完全部分片后**不发 StreamDone、
+    // 也不 finish 半流**，而是直接 `read_frame` 等接收端的最终 Ack
+    //（见本文件 send 侧「等待接收端最终 ACK / NACK」）。
+    // 而旧实现把「是否收齐」的判断放在 select! **之后**，于是单分片文件
+    //（CHUNK_SIZE=4MB，即一切 ≤4MB 的文件）走到这里时：
+    //   接收端 → 阻塞在 read_frame(stream0) 等一个永不到来的帧
+    //   发送端 → 阻塞在 read_frame(stream)  等一个永不发出的 Ack
+    // 双方互等 → 永久死锁：分片已完整落在 tmp/，但永不合并进收件箱，
+    // UI 毫无反应；发送端进度已走到 100%，用户误以为「已送达」。
+    // >4MB 的多分片文件因最后一片在 select! 内到达、当轮即判定收齐而幸免，
+    // 这正是故障表现为「有时行有时不行」的原因（实为按文件大小分界）。
+    if all_chunks_received(meta.received_chunks.len(), total) {
+        return finish_recv(state, stream0, &tmp_dir, &meta).await;
+    }
+
     // ── 后台：acceptor + 多流读者 ──
     let (chunk_tx, mut chunk_rx) = mpsc::channel::<(Envelope, Vec<u8>)>(128);
     let token_hash = state.token_hash.clone();
@@ -440,12 +467,22 @@ pub(crate) async fn recv_file_iroh(
                     emit_progress(state, &meta.msg_id, meta.received_chunks.len() as u32, total, env.size);
                 }
             }
-            // 所有 channel 关闭 + stream0 无更多数据 → 继续等 100ms 确认无新流
-            else => {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            // 空闲超时兜底：两路都久无数据（对端进程被杀 / 网络静默断开，
+            // QUIC 未及时报错）时不再无限等待，退出后保留 tmp 分片，
+            // 下次发送方重发会走 ProbeResume 续传，已收分片不白费。
+            //（原 `else` 分支是死代码：read_frame 分支永远处于 enabled 状态，
+            //  select! 的 else 只在所有分支被禁用时才执行，故永不触发。）
+            _ = tokio::time::sleep(RECV_IDLE_TIMEOUT) => {
+                bail!(
+                    "接收 {} 空闲超时（{}s 无分片到达，已收 {}/{} 片，保留断点可续传）",
+                    meta.filename,
+                    RECV_IDLE_TIMEOUT.as_secs(),
+                    meta.received_chunks.len(),
+                    total
+                );
             }
         }
-        if (meta.received_chunks.len() as u32) >= total {
+        if all_chunks_received(meta.received_chunks.len(), total) {
             break;
         }
     }
@@ -454,7 +491,21 @@ pub(crate) async fn recv_file_iroh(
     finish_recv(state, stream0, &tmp_dir, &meta).await
 }
 
-/// 合并分片、BLAKE3 校验、记去重、清理 tmp、更新收件箱索引、回 ACK / NACK。
+/// 是否已收齐全部分片。
+///
+/// 抽成独立函数的唯一目的：让「单分片文件首帧即收齐」这一死锁分界点
+/// 可被单测覆盖（`recv_file_iroh` 依赖 iroh Connection，无法单测）。
+/// 判定必须用 `>=` 而非 `==`：重复分片虽已在 `recv_one` 内去重，
+/// 但此处宁可宽松也不能漏判——漏判即死锁。
+fn all_chunks_received(received: usize, total: u32) -> bool {
+    received as u32 >= total
+}
+
+/// 收尾：合并落盘 → 回 ACK / NACK。
+///
+/// 实际的合并逻辑在 `finalize_into_inbox`（不碰网络），本函数只负责把结果
+/// 翻译成协议帧。这样拆分是为了让「启动自愈」（`recover_orphaned_transfers`）
+/// 能复用完全相同的落盘路径——对端早已断开，那里没有 stream 可写。
 async fn finish_recv<S>(
     state: &Arc<AppState>,
     stream: &mut S,
@@ -464,6 +515,42 @@ async fn finish_recv<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
+    match finalize_into_inbox(state, tmp_dir, meta).await {
+        Ok(_) => {
+            let ack = Envelope::control(
+                MsgType::Ack,
+                &state.device,
+                &meta.from_device,
+                &state.token_hash,
+            );
+            write_frame(stream, &ack, &[]).await?;
+            Ok(())
+        }
+        Err(e) => {
+            // 任何落盘失败都必须回 Nack。旧实现只在「哈希不符」和「解包失败」
+            // 时回 Nack，磁盘满 / 无权限等错误直接 `?` 返回，发送端只能干等到
+            // 超时——现在统一告知对端，它可立即报错或重试。
+            let nack = Envelope::control(
+                MsgType::Nack,
+                &state.device,
+                &meta.from_device,
+                &state.token_hash,
+            );
+            let _ = write_frame(stream, &nack, &[]).await;
+            Err(e)
+        }
+    }
+}
+
+/// 合并分片、BLAKE3 校验、记去重、清理 tmp、（文件夹则解包）、写入收件箱并推 SSE。
+///
+/// 纯本地操作，不读写网络流，因此既能用于正常接收收尾，也能用于进程重启后的
+/// 孤儿分片自愈。成功返回落库的收件箱条目。
+async fn finalize_into_inbox(
+    state: &Arc<AppState>,
+    tmp_dir: &Path,
+    meta: &crate::resume::ResumeMeta,
+) -> Result<InboxEntry> {
     let msg_id = &meta.msg_id;
     let total = meta.total_chunks;
     let filename = &meta.filename;
@@ -492,13 +579,6 @@ where
 
     if !expected_hash.is_empty() && actual_hash != *expected_hash {
         let _ = tokio::fs::remove_file(&final_path).await;
-        let nack = Envelope::control(
-            MsgType::Nack,
-            &state.device,
-            &meta.from_device,
-            &state.token_hash,
-        );
-        write_frame(stream, &nack, &[]).await?;
         bail!("完整性校验失败 expected={expected_hash} actual={actual_hash}");
     }
 
@@ -546,13 +626,6 @@ where
             Ok(p) => p,
             Err(e) => {
                 let _ = tokio::fs::remove_dir_all(&staging).await;
-                let nack = Envelope::control(
-                    MsgType::Nack,
-                    &state.device,
-                    &meta.from_device,
-                    &state.token_hash,
-                );
-                write_frame(stream, &nack, &[]).await?;
                 bail!("文件夹解包失败: {e}");
             }
         };
@@ -593,15 +666,56 @@ where
     } else {
         tracing::info!("文件接收完成: {} ({} 字节)", filename, size);
     }
+    Ok(entry)
+}
 
-    let ack = Envelope::control(
-        MsgType::Ack,
-        &state.device,
-        &meta.from_device,
-        &state.token_hash,
-    );
-    write_frame(stream, &ack, &[]).await?;
-    Ok(())
+/// 启动自愈：把「分片已收齐、却从未合并进收件箱」的孤儿传输补完。
+///
+/// 何时会出现这种残留：
+/// * v2.2 及更早版本的单分片接收死锁（分片完整落盘，双方互等直到进程退出）；
+/// * 进程在「最后一片写完」与「合并落盘」之间被杀 / 断电。
+///
+/// 为什么不能靠已有机制兜底：`resume::scan_incomplete` 只挑 **未收齐** 的任务
+/// 等发送端重连补发，收齐的会被直接跳过；而 `cleanup_stale` 到期后会把整个
+/// tmp 目录删掉 —— 数据已经完整传完却被静默丢弃，用户永远看不到这个文件。
+///
+/// 对端此时早已断开，无法也无需回 Ack（它要么已超时报错、要么当时就误显示
+/// 「已送达」），所以直接走 `finalize_into_inbox` 落盘并推 `new_file`。
+pub async fn recover_orphaned_transfers(state: &Arc<AppState>) -> usize {
+    let root = state.dirs.tmp.clone();
+    let entries = match std::fs::read_dir(&root) {
+        Ok(rd) => rd,
+        Err(_) => return 0,
+    };
+    let mut recovered = 0usize;
+    for e in entries.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(meta) = crate::resume::load_meta(&dir) else {
+            continue;
+        };
+        if !meta.is_complete() {
+            continue; // 未收齐 → 交给正常续传流程
+        }
+        match finalize_into_inbox(state, &dir, &meta).await {
+            Ok(entry) => {
+                recovered += 1;
+                tracing::warn!(
+                    "启动自愈：补回中断未合并的文件 {}（{} 字节，来自 {}）",
+                    entry.filename,
+                    entry.size,
+                    entry.from
+                );
+            }
+            Err(err) => {
+                // 保留 tmp 目录不删：留给用户/后续版本排查，过期后由 cleanup_stale 处理
+                tracing::error!("启动自愈失败 {}：{err}", meta.filename);
+            }
+        }
+    }
+    recovered
 }
 
 /// 接收一个分片：断点续收场景跳过已存在分片，否则写入并更新 meta（§2.6）。
@@ -655,6 +769,38 @@ fn emit_progress(state: &Arc<AppState>, msg_id: &str, chunk: u32, total: u32, si
         "progress",
         json!({"msg_id": msg_id, "percent": percent, "chunk": chunk, "total_chunks": total, "size": size}),
     ));
+}
+
+/// 发送端等待接收端最终 Ack/Nack，带超时。
+///
+/// 旧实现直接 `read_frame(..).await?` 无限等待：接收端一旦异常（如历史上的
+/// 单分片死锁），发送任务会永久挂起，且因发送调度器有并发信号量，
+/// 挂住的任务会逐步吃光配额，最终**整条发送队列瘫痪**——表现为
+/// 「后来发什么都没反应」。此处给出上限，超时即报错让上层走失败/重试路径。
+async fn wait_ack<S>(stream: &mut S, filename: &str) -> Result<(Envelope, Vec<u8>)>
+where
+    S: AsyncRead + Unpin,
+{
+    wait_ack_within(stream, filename, ACK_WAIT_TIMEOUT).await
+}
+
+/// `wait_ack` 的可注入超时版本（单测用短超时，生产走 `ACK_WAIT_TIMEOUT`）。
+async fn wait_ack_within<S>(
+    stream: &mut S,
+    filename: &str,
+    limit: Duration,
+) -> Result<(Envelope, Vec<u8>)>
+where
+    S: AsyncRead + Unpin,
+{
+    match tokio::time::timeout(limit, read_frame(stream)).await {
+        Ok(r) => r,
+        Err(_) => bail!(
+            "等待对端确认超时（{}s）：{}（对端可能未完成合并校验，请重试）",
+            limit.as_secs(),
+            filename
+        ),
+    }
 }
 
 /// 发送调度器（§2.2）：从队列取任务，受信号量并发限制，逐任务 spawn 传输。
@@ -790,7 +936,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
 
     // 对端已收齐全部分片：直接等待其合并后的最终 ACK
     if missing.is_empty() {
-        let (ack, _) = read_frame(&mut stream).await?;
+        let (ack, _) = wait_ack(&mut stream, &filename).await?;
         return match ack.kind {
             MsgType::Ack => {
                 {
@@ -922,7 +1068,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
         }
         sent_bytes = sent.load(std::sync::atomic::Ordering::Relaxed);
         // 读最终 Ack（仍用原有 stream）
-        let (resp, _) = read_frame(&mut stream).await?;
+        let (resp, _) = wait_ack(&mut stream, &filename).await?;
         match resp.kind {
             MsgType::Ack => {
                 let mut dedup = state.dedup.write().await;
@@ -977,7 +1123,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
         }
 
         // 等待接收端最终 ACK / NACK
-        let (resp, _) = read_frame(&mut stream).await?;
+        let (resp, _) = wait_ack(&mut stream, &filename).await?;
         match resp.kind {
             MsgType::Ack => {
                 let mut dedup = state.dedup.write().await;
@@ -1365,4 +1511,106 @@ fn hash_file_blocking(path: &Path) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::total_chunks_for;
+
+    /// 回归：单分片文件（≤4MB）首帧到达即必须判定收齐。
+    ///
+    /// 这是 v2.2「Windows 说已送达、Mac 毫无反应」故障的分界点：
+    /// 旧实现把判定放在 `select!` 之后，导致此场景下接收端继续等下一帧、
+    /// 发送端同时等 Ack，双方永久互等。实测卡死样本为 1.7MB 的 zip。
+    #[test]
+    fn single_chunk_file_completes_on_first_frame() {
+        // 实测卡死样本：TokenTrim-v0.4.1-源码.zip ≈ 1.7MB
+        let total = total_chunks_for(1_782_579);
+        assert_eq!(total, 1, "≤4MB 文件必须只有 1 个分片");
+        assert!(
+            all_chunks_received(1, total),
+            "首帧收完即应收齐——不得再进 select! 等下一帧，否则死锁"
+        );
+    }
+
+    /// 边界：0 字节文件也算 1 个分片，同样走首帧收尾路径。
+    #[test]
+    fn empty_file_is_single_chunk() {
+        assert_eq!(total_chunks_for(0), 1);
+        assert!(all_chunks_received(1, total_chunks_for(0)));
+    }
+
+    /// 恰好 4MB 仍是单分片；4MB+1 字节起进入多分片。
+    #[test]
+    fn chunk_boundary_is_exactly_4mb() {
+        assert_eq!(total_chunks_for(CHUNK_SIZE as u64), 1);
+        assert_eq!(total_chunks_for(CHUNK_SIZE as u64 + 1), 2);
+    }
+
+    /// 多分片文件在最后一片到达前不得判定收齐（防止误提前合并、校验失败）。
+    #[test]
+    fn multi_chunk_not_complete_until_last() {
+        let total = total_chunks_for(10 * 1024 * 1024); // 10MB → 3 片
+        assert_eq!(total, 3);
+        assert!(!all_chunks_received(1, total));
+        assert!(!all_chunks_received(2, total));
+        assert!(all_chunks_received(3, total));
+        // 去重后不应出现，但宽松判定要能兜住
+        assert!(all_chunks_received(4, total));
+    }
+
+    /// 启动自愈的选取条件：真实故障现场的 meta.json 必须被判为「已收齐」，
+    /// 从而被 `recover_orphaned_transfers` 捞回，而不是被 `scan_incomplete`
+    /// 跳过、最终被 `cleanup_stale` 静默删除。
+    ///
+    /// 夹具取自 2026-08-01 实际卡死的 `~/.arlink/tmp/dfe46b6a-…/meta.json`。
+    #[test]
+    fn real_stuck_transfer_is_recognized_as_orphan() {
+        let raw = r#"{
+            "msg_id":"dfe46b6a-286c-4404-9311-63ddbdd13c96",
+            "filename":"TokenTrim-v0.4.1-源码.zip",
+            "size":1709600,
+            "total_chunks":1,
+            "blake3":"51b3147916f7cf3dcf448f6711aaad0b706c53091513a2ff25fb98c800024e23",
+            "from_device":"win",
+            "received_chunks":[0],
+            "created_at":1785555382
+        }"#;
+        let meta: crate::resume::ResumeMeta = serde_json::from_str(raw).unwrap();
+        assert!(meta.is_complete(), "分片已收齐 → 应被自愈捞回");
+        assert!(meta.missing().is_empty(), "不应再向发送端索要任何分片");
+        assert_eq!(total_chunks_for(meta.size), meta.total_chunks);
+    }
+
+    /// `wait_ack` 正常路径：对端已回 Ack 时应原样读出。
+    #[tokio::test]
+    async fn wait_ack_reads_normal_ack() {
+        let env = Envelope::control(MsgType::Ack, "win", "mac", "tokenhash");
+        let mut buf: Vec<u8> = Vec::new();
+        write_frame(&mut buf, &env, &[]).await.unwrap();
+
+        let mut cur = std::io::Cursor::new(buf);
+        let (got, payload) = wait_ack_within(&mut cur, "a.zip", Duration::from_secs(5))
+            .await
+            .expect("正常 Ack 必须被读出");
+        assert_eq!(got.kind, MsgType::Ack);
+        assert_eq!(got.from, "win");
+        assert!(payload.is_empty());
+    }
+
+    /// 回归：对端静默（进程被杀 / 网络黑洞）时发送端必须超时退出，
+    /// 不能像旧实现那样无限 `read_frame`——否则并发信号量被逐步吃光，
+    /// 整条发送队列瘫痪，表现为「后来发什么都没反应」。
+    #[tokio::test]
+    async fn wait_ack_times_out_on_silent_peer() {
+        // 保留 _peer 绑定：另一端存活 → 不会 EOF，read 会一直 pending
+        let (mut me, _peer) = tokio::io::duplex(64);
+        let err = wait_ack_within(&mut me, "big.iso", Duration::from_millis(80))
+            .await
+            .expect_err("静默对端必须触发超时");
+        let msg = err.to_string();
+        assert!(msg.contains("超时"), "错误信息应说明超时，实际：{msg}");
+        assert!(msg.contains("big.iso"), "错误信息应带文件名，实际：{msg}");
+    }
 }

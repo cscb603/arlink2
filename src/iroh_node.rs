@@ -278,6 +278,25 @@ impl ProtocolHandler for MsgHandler {
                     "message",
                     json!({"from": env.from, "text": text, "msg_id": env.msg_id}),
                 ));
+                // 落盘（务必在回 Ack 之前）。
+                // `emit` 是 fire-and-forget 广播：没有活跃订阅者（UI 的 SSE 断开重连中、
+                // 窗口被系统挂起、页面尚未建立 EventSource）时事件**直接丢弃**，
+                // 而 Ack 照发 —— 对端显示「已送达」，本端却什么都没有。
+                // 落盘后前端/AI 可经 /api/messages?since=N 增量补拉，消息不再依赖
+                // 「恰好有人在线听」。（TCP 老路径 peer.rs 早已落盘，iroh 路径此前漏了，
+                //  而实际传输全走 iroh —— 这就是文字消息间歇性丢失的根因。）
+                state
+                    .push_agent_log(LogEntry {
+                        msg_id: env.msg_id.clone(),
+                        from_device: env.from.clone(),
+                        to_device: state.device.clone(),
+                        ts: chrono::Utc::now().timestamp(),
+                        kind: "text".to_string(),
+                        reply_to: None,
+                        body: text.clone(),
+                        cursor: 0,
+                    })
+                    .await;
                 let ack =
                     Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
                 write_frame(&mut send, &ack, &[])
@@ -296,6 +315,19 @@ impl ProtocolHandler for MsgHandler {
                     "group_message",
                     json!({"from": env.from, "text": text, "msg_id": env.msg_id}),
                 ));
+                // 群聊文本同样落盘（kind="text"），理由同上。
+                state
+                    .push_agent_log(LogEntry {
+                        msg_id: env.msg_id.clone(),
+                        from_device: env.from.clone(),
+                        to_device: state.device.clone(),
+                        ts: chrono::Utc::now().timestamp(),
+                        kind: "text".to_string(),
+                        reply_to: None,
+                        body: text.clone(),
+                        cursor: 0,
+                    })
+                    .await;
                 let ack =
                     Envelope::control(MsgType::Ack, &state.device, &env.from, &state.token_hash);
                 write_frame(&mut send, &ack, &[])

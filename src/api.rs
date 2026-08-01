@@ -51,6 +51,8 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/inbox/file/:msg_id", get(inbox_file))
         // AI 通信层：增量收件箱查询
         .route("/api/ai/inbox", get(ai_inbox))
+        // 文字消息增量补拉：SSE 断线窗口期的兜底（见 messages_since）
+        .route("/api/messages", get(messages_since))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             token_guard,
@@ -175,6 +177,33 @@ async fn ai_inbox(
     let messages = state.query_inbox(since).await;
     let latest = state
         .inbox_cursor
+        .load(std::sync::atomic::Ordering::Relaxed);
+    Json(json!({"messages": messages, "latest_cursor": latest}))
+}
+
+/// 文字消息增量补拉：`GET /api/messages?since=N`
+///
+/// **为什么需要**：`state.emit` 的 SSE 是 fire-and-forget 广播，事件只投递给
+/// **当下正在订阅**的接收者；UI 的 EventSource 处于断开/重连窗口、或页面刚加载
+/// 尚未订阅时，期间到达的消息会被静默丢弃，而对端早已收到 Ack 显示「已送达」。
+/// 文件侧本就有 `/api/ai/inbox` 轮询兜底（所以文件只要真落盘就不会丢），
+/// 文字侧此前没有任何兜底 —— 这就是「间歇性收不到文字」的直接原因。
+///
+/// 前端在 SSE 之外并行轮询本接口，按 `msg_id` 去重，SSE 负责「快」，
+/// 轮询负责「不丢」。
+async fn messages_since(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let since = q
+        .get("since")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let all = state.query_agent_log(since).await;
+    // 只回文本类（AI JSON 帧由 /api/ai/agent 系列消费，不进聊天气泡）
+    let messages: Vec<_> = all.into_iter().filter(|e| e.kind == "text").collect();
+    let latest = state
+        .agent_cursor
         .load(std::sync::atomic::Ordering::Relaxed);
     Json(json!({"messages": messages, "latest_cursor": latest}))
 }

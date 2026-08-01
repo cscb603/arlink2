@@ -608,8 +608,12 @@ async function onFiles(files){
 async function startInboxPoll(){
   while(true){
     try{
-      const r=await api('/api/ai/inbox?since='+LATEST_CURSOR+(LATEST_CURSOR?'&token='+encodeURIComponent(TOKEN):''));
-      const d=await r.json();
+      // ⚠️ api() 内部已 append token 并且**已经返回解析好的 JSON 对象**。
+      // 旧代码在这里又写了一次 `await r.json()`，而 r 是普通对象没有 .json 方法
+      // → 每一轮都抛 TypeError，被下面的空 catch 静默吞掉
+      // → 文件收件箱的轮询兜底实际上从未生效（只有手动点开收件箱才会拉 /api/inbox）。
+      // 于是 SSE 漏掉的 new_file 事件没有任何补救，UI 表现为「文件收到了却毫无反应」。
+      const d=await api('/api/ai/inbox?since='+LATEST_CURSOR);
       INBOX.push(...(d.messages||[]));
       LATEST_CURSOR=d.latest_cursor||LATEST_CURSOR;
       renderInbox();
@@ -675,31 +679,86 @@ function sysMsg(t){
   chat().appendChild(d);chat().scrollTop=chat().scrollHeight;
 }
 
+// ═══════════ 消息去重 ═══════════
+// SSE（快）与轮询兜底（不丢）两条路都会送同一条消息，按 msg_id 去重，
+// 谁先到谁渲染。SEEN 只增不减，上限 2000 条防内存无限增长。
+const SEEN_MSG=new Set();
+function seenOnce(id){
+  if(!id)return false;                 // 无 id 的旧版消息不去重，宁可重复不可丢
+  if(SEEN_MSG.has(id))return true;
+  SEEN_MSG.add(id);
+  if(SEEN_MSG.size>2000)SEEN_MSG.delete(SEEN_MSG.values().next().value);
+  return false;
+}
+function renderPeerMsg(d,isGroup){
+  if(seenOnce(d.msg_id))return;
+  document.getElementById('empty-state').classList.add('hidden');
+  chat().style.display='flex';
+  bubble('peer',(isGroup?'📢 ':'💬 ')+escapeHtml(d.text||''),d.from||(isGroup?' 群聊 ·':''));
+}
+
+// ═══════════ 文字消息轮询兜底 ═══════════
+// 为什么必须有：后端 SSE 是 fire-and-forget 广播，只投递给「此刻正在订阅」的
+// 连接。EventSource 断线重连窗口、窗口被系统挂起、页面刚加载尚未订阅——这些
+// 期间到达的消息会被静默丢弃，而对端早已收到 Ack 显示「已送达」，
+// 于是出现「对方说发了，我这边毫无反应」。文件侧本就有 startInboxPoll 兜底，
+// 文字侧此前完全裸奔。此处补齐，与 startInboxPoll 同构。
+let MSG_CURSOR=0;
+async function startMessagePoll(){
+  // 首次拉取只用于对齐游标，不回放历史消息（避免每次开窗口刷屏）。
+  let first=true;
+  while(true){
+    try{
+      const d=await api('/api/messages?since='+MSG_CURSOR);  // api() 自带 token 且已解析 JSON
+      for(const m of (d.messages||[])){
+        if(first)seenOnce(m.msg_id);   // 只登记，不渲染
+        else renderPeerMsg({msg_id:m.msg_id,text:m.body,from:m.from_device},false);
+      }
+      MSG_CURSOR=d.latest_cursor||MSG_CURSOR;
+      first=false;
+    }catch(e){}
+    await new Promise(r=>setTimeout(r,3000));
+  }
+}
+
 // ═══════════ SSE ═══════════
 (()=>{
   if(!TOKEN)return;
-  // 后端 SSE 用「命名事件」（event: message 等），必须 addEventListener 按名监听，
-  // onmessage 只收无名事件——之前写错导致消息收到了却不显示（回归根因，勿再改回）。
-  const es=new EventSource('/events?token='+encodeURIComponent(TOKEN));
+  let retry=0,es=null;
   const J=e=>{try{return JSON.parse(e.data)}catch(_){return null}};
-  const openChat=()=>{document.getElementById('empty-state').classList.add('hidden');chat().style.display='flex';};
-  es.addEventListener('group_message',e=>{const d=J(e);if(!d)return;
-    openChat();bubble('peer','📢 '+escapeHtml(d.text||''),d.from||' 群聊 ·');});
-  es.addEventListener('message',e=>{const d=J(e);if(!d)return;
-    openChat();bubble('peer','💬 '+escapeHtml(d.text||''),d.from||'');});
-  es.addEventListener('new_file',e=>{const d=J(e);if(!d)return;
-    openChat();fileBubble(d);});
-  es.addEventListener('peer',e=>{const d=J(e);if(!d)return;
-    if(d.online)sysMsg('✅ '+(d.device||'伙伴')+' 上线了');
-    fetchInfo();});
-  es.addEventListener('progress',e=>{const d=J(e);if(!d)return;
-    if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));
-    else if(d.percent!==undefined)sProgress(d.filename||'',d.percent);});
-  es.addEventListener('identity_conflict',e=>{const d=J(e);if(!d)return;
-    if(ID_CONFLICT)return; // 已提示过，不刷屏
-    ID_CONFLICT=true;
-    sysMsg('⚠️ 检测到另一台设备与本机身份重复（安装包被整包复制导致）。点右上角 ♻️ 一键修复，然后重启 ARLink');});
-  es.onerror=()=>{};
+  const connect=()=>{
+    // 后端 SSE 用「命名事件」（event: message 等），必须 addEventListener 按名监听，
+    // onmessage 只收无名事件——之前写错导致消息收到了却不显示（回归根因，勿再改回）。
+    es=new EventSource('/events?token='+encodeURIComponent(TOKEN));
+    es.onopen=()=>{retry=0;};
+    es.addEventListener('group_message',e=>{const d=J(e);if(!d)return;renderPeerMsg(d,true);});
+    es.addEventListener('message',e=>{const d=J(e);if(!d)return;renderPeerMsg(d,false);});
+    es.addEventListener('new_file',e=>{const d=J(e);if(!d)return;
+      document.getElementById('empty-state').classList.add('hidden');chat().style.display='flex';
+      fileBubble(d);});
+    es.addEventListener('peer',e=>{const d=J(e);if(!d)return;
+      if(d.online)sysMsg('✅ '+(d.device||'伙伴')+' 上线了');
+      fetchInfo();});
+    es.addEventListener('progress',e=>{const d=J(e);if(!d)return;
+      if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));
+      else if(d.percent!==undefined)sProgress(d.filename||'',d.percent);});
+    es.addEventListener('identity_conflict',e=>{const d=J(e);if(!d)return;
+      if(ID_CONFLICT)return; // 已提示过，不刷屏
+      ID_CONFLICT=true;
+      sysMsg('⚠️ 检测到另一台设备与本机身份重复（安装包被整包复制导致）。点右上角 ♻️ 一键修复，然后重启 ARLink');});
+    // 旧实现是 es.onerror=()=>{} 空函数：连接断掉后既不重连也不补拉，
+    // 断线期间对端发来的消息全部永久丢失（且用户完全无感）。
+    es.onerror=()=>{
+      if(es){es.close();es=null;}
+      retry=Math.min(retry+1,6);
+      setTimeout(connect,Math.min(1000*retry,10000)); // 1s→10s 退避重连
+    };
+  };
+  connect();
+  // 页面从后台切回前台时立即校正一次：系统挂起期间 SSE 大概率已断。
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible'&&!es)connect();
+  });
 })();
 
 // ═══════════ 文件传输进度条 ═══════════
@@ -768,6 +827,7 @@ document.addEventListener('drop',e=>{e.preventDefault();dragCounter=0;document.g
 // 定期刷新设备列表
 setInterval(fetchInfo,8000);
 startInboxPoll();
+startMessagePoll();   // 文字消息兜底轮询（SSE 断线窗口期不丢消息）
 </script>
 
 <!-- v2.2: 定时消息面板 -->

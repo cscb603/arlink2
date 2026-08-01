@@ -412,6 +412,15 @@ async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
         });
     }
 
+    // 启动自愈：先把「已收齐但没合并」的孤儿传输补进收件箱（见 peer::recover_orphaned_transfers）。
+    // 必须排在下面的续传扫描之前——补完即从 tmp 移除，避免被当成待续传任务重复登记。
+    {
+        let n = peer::recover_orphaned_transfers(&state).await;
+        if n > 0 {
+            tracing::info!("启动自愈：共补回 {n} 个此前中断未入库的文件");
+        }
+    }
+
     // 启动扫描未完成的续传分片（§2.6 step1）：接收端被动待发送端重连 ProbeResume 补发缺失分片
     {
         let incomplete = resume::scan_incomplete(&state.dirs.tmp);
