@@ -84,9 +84,18 @@ impl Drop for PidLock {
     }
 }
 
-/// 内置默认 Token：两端使用同一份二进制即自动一致，无需用户配置。
-/// 如需多组设备隔离，仍可各自用 `--token <自定义>` 覆盖。
-const DEFAULT_TOKEN: &str = "arlink-xtap-2026";
+/// 内置默认 Token。
+///
+/// - **星大本地构建**：编译时不设置 `ARLINK_DEFAULT_TOKEN` 环境变量 → 回落到私有 lab 暗号
+///   `arlink-xtap-2026`，保证其 Mac↔Win 直连（与公开发布版隔离）。
+/// - **公开发布版**：编译期设 `ARLINK_DEFAULT_TOKEN=arlink`（中性公开暗号，≠ 星大私有暗号），
+///   下载者之间可直连，但**不会误入星大的小组**。
+///
+/// 两端使用同一份二进制即默认一致；如需多组设备隔离，仍可各自用 `--token <自定义>` 覆盖。
+const DEFAULT_TOKEN: &str = match option_env!("ARLINK_DEFAULT_TOKEN") {
+    Some(t) if !t.is_empty() => t,
+    _ => "arlink-xtap-2026",
+};
 
 /// 命令行参数（极简手写解析，不引入 clap）。
 #[derive(Clone)]
