@@ -227,9 +227,7 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
   <div class="msg-box">
     <input type="file" id="file-input" multiple style="display:none" onchange="onFiles(this.files)">
     <button class="icon-btn" onclick="document.getElementById('file-input').click()" title="发送文件">📎</button>
-    <input type="file" id="img-input" accept="image/*" style="display:none" onchange="onImagePick(this.files)">
-    <button class="icon-btn" onclick="document.getElementById('img-input').click()" title="发送图片（缩略图预览，原图走加密管道）">🖼️</button>
-    <textarea id="msg-input" placeholder="输入消息…" rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();doSend()}"></textarea>
+    <textarea id="msg-input" placeholder="输入消息… 直接 Ctrl+V 可粘贴发送图片" rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();doSend()}"></textarea>
     <button class="send-btn" onclick="doSend()" title="发送消息">发送</button>
     <button class="icon-btn" onclick="toggleInbox()" title="收件箱" id="inbox-btn">📥</button>
   </div>
@@ -651,12 +649,14 @@ async function onFiles(files){
 // 流程：浏览器 canvas 生成 ≤360px/≤40KB WebP 缩略图（不整图进聊天 JSON）
 // → 原图经 /api/upload 走 BLAKE3 文件管道（字节一致、去重/续传原样保留）
 // → 发送带 thumb 的消息，信封 msg_id 复用原图 msg_id → 对端点缩略图按 msg_id 懒加载原图。
-async function onImagePick(files){
-  if(!files||!files.length)return;
-  const f=files[0];
-  if(!f.type||!f.type.startsWith('image/')){sysMsg('请选择图片文件（📎 用于其他文件）');return;}
+// 剪贴板图片（Ctrl+V 粘贴）没有文件名，自动给一个默认名。
+async function sendImageFile(f){
+  if(!f)return;
+  if(f.type&&!f.type.startsWith('image/')&&!f.name.endsWith('.png')&&!f.name.endsWith('.jpg')&&!f.name.endsWith('.jpeg')){sysMsg('只支持发送图片（📎 用于其他文件）');return;}
   const target=curTarget();
   if(!target){sysMsg('还没有伙伴在线，没法发图片');return;}
+  // 剪贴板粘贴的图常有空名字 → 给默认名
+  if(!f.name) f.name=(f.type==='image/png'?'剪贴板图片.png':(f.type==='image/jpeg'?'剪贴板图片.jpg':(f.type==='image/webp'?'剪贴板图片.webp':'剪贴板图片.png')));
   const url=URL.createObjectURL(f);
   const msgId='img_'+Date.now()+'_'+Math.random().toString(36).slice(2,7);
   // 乐观渲染：本地直接预览原图
@@ -925,6 +925,26 @@ document.addEventListener('drop',e=>{e.preventDefault();dragCounter=0;document.g
 // 定期刷新设备列表
 setInterval(fetchInfo,8000);
 startInboxPoll();
+
+// 微信式粘贴发送：在对话框里 Ctrl+V 直接发送剪贴板图片（文本仍走默认粘贴）
+// 原理：clipboardData.items 里 image/* 类型项可转成 File，交给 sendImageFile 走缩略图+加密管道。
+(function(){
+  const mi=document.getElementById('msg-input');
+  if(!mi)return;
+  mi.addEventListener('paste',function(e){
+    const items=(e.clipboardData&&e.clipboardData.items)||[];
+    const files=(e.clipboardData&&e.clipboardData.files)||[];
+    let imgFile=null;
+    for(const it of items){ if(it.kind==='file'&&it.type&&it.type.startsWith('image/')){ const f=it.getAsFile(); if(f){imgFile=f;break;} } }
+    if(!imgFile&&files.length&&files[0].type&&files[0].type.startsWith('image/')) imgFile=files[0];
+    if(imgFile){
+      e.preventDefault();           // 阻止把图片作为文本塞进输入框
+      sendImageFile(imgFile);
+    }
+    // 没有图片 → 不拦截，走浏览器默认文本粘贴
+  });
+})();
+
 </script>
 
 <!-- v2.2: 定时消息面板 -->
