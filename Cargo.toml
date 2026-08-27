@@ -1,0 +1,47 @@
+# ARLink v2.2 源码包 —— 精简 workspace 根
+#
+# 说明：主程序 arlink2 依赖内部基座库 core_lib，而 core_lib 用 `xxx.workspace = true`
+# 继承版本声明，因此必须有一个 workspace 根来提供 [workspace.package] 与
+# [workspace.dependencies]。本文件即为此而设，内容是原开发 workspace 的裁剪版
+# （只保留 core_lib 需要解析的条目；未启用的可选依赖不会被编译，仅需版本声明存在）。
+#
+# 编译方法见同目录《编译说明.txt》。
+
+[workspace]
+members = ["arlink2", "libs/core_lib"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["星TAP实验室 <cscb603@qq.com>"]
+description = "星TAP实验室 - 2026 通用 Rust 工业级底座"
+license = "MIT"
+
+[workspace.dependencies]
+# ↓ core_lib 实际启用的（features = ["path", "mcp"]）
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+chrono = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dirs = "6.0"                                   # path feature
+axum = "0.7"                                   # mcp feature
+tokio = { version = "1.0", features = ["full"] } # mcp feature
+
+# ↓ core_lib 声明但本项目未启用的可选依赖（default-features = false 已关闭）。
+#   Cargo 解析 Cargo.toml 时仍要求这些条目存在，但不会下载或编译它们。
+sysinfo = "0.32"
+num_cpus = "1.16"
+rayon = "1.10"
+wgpu = "24.0"
+egui = "0.34"
+eframe = "0.34"
+
+# 发布档优化（原 arlink2 内的 [profile.release]，workspace 下须置于根）
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"  # 保留代码签名槽，使 ad-hoc 签名可行

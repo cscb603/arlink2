@@ -1,0 +1,11 @@
+# 构建产物与临时文件（workspace 根层，覆盖 arlink2/ 与 libs/core_lib）
+/target
+/dist-win
+release-handoff/
+*.zip
+.DS_Store
+
+# 源码包/密钥
+*.key
+*_key
+*.pem

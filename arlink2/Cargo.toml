@@ -1,0 +1,87 @@
+# ARLink v2.0 — iroh 加密 P2P 中继工具（可跨网）
+# 独立 crate（不并入 rust_master_workspace，不碰 v1.x 源）；以 path 依赖复用 core_lib 的 path feature
+[package]
+name = "arlink2"
+version = "2.2.0"
+edition = "2024"
+description = "iroh 加密 P2P 中继：Win/Mac 跨网 HTTP API 互通文件/消息/快照（v1.x 功能全保留）"
+
+[dependencies]
+# 复用基座：仅 path feature，不拉 egui/wgpu/tokio
+core_lib = { path = "../libs/core_lib", default-features = false, features = ["path", "mcp"] }
+
+# 异步运行时核心
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal"] }
+tokio-util = "0.7"                                    # CancellationToken
+# 序列化
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# AI CLI 子命令用
+ureq = { version = "2", features = ["json"] }
+# 统一错误枚举
+anyhow = "1.0"
+thiserror = "2.0"
+# 智能压缩（std 为默认特性，无需显式声明）
+zstd = "0.13"
+# 内容哈希 + 全局去重（rayon 多线程加速）
+blake3 = { version = "1.5", features = ["rayon"] }
+# 消息唯一 ID
+uuid = { version = "1.0", features = ["v4", "serde"] }
+# 文件 MIME 识别
+mime_guess = "2.0"
+# 帧简易校验兜底
+crc32fast = "1.4"
+# Mac 中文文件名 NFD→NFC 归一化
+unicode-normalization = "0.1.22"
+# 文件夹监听 outbox 自动发送
+notify = "6.1"
+# 文件夹发送：tar 流式归档/解包（纯 Rust 零重依赖）
+tar = "0.4"
+# 身份绑定机器：跨平台机器唯一 ID（mac IOPlatformUUID / win MachineGuid / linux machine-id）
+machine-uid = "0.5"
+# 日志
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "ansi"] }
+# 时间戳
+chrono = { version = "0.4", features = ["clock"] }
+
+# iroh 加密 P2P 网络层（版本由 cargo add 实测锁定）
+iroh = "1"
+
+# ↓ 过渡依赖（v1.x 遗留）：discover.rs 仍用 mDNS + TCP keepalive。
+#   v2.0 用 iroh NodeId 发现取代 mDNS，Phase 4 重写 discover.rs 后将移除这两项。
+mdns-sd = "0.12"
+socket2 = "0.5"
+
+# WebUI 可选组件
+axum = { version = "0.7", optional = true }
+tower-http = { version = "0.5", features = ["cors"], optional = true }
+async-stream = { version = "0.3", optional = true }   # SSE 流构建
+futures-core = { version = "0.3", optional = true }    # SSE Stream trait
+
+# 系统环境快照（可选）
+sysinfo = { version = "0.31", optional = true }
+
+# 原生 WebView 窗口（wry 提供渲染，tao 提供窗口/事件循环）
+wry = { version = "0.47", default-features = false, features = ["os-webview", "drag-drop"] }
+tao = { version = "0.34", default-features = false, features = ["rwh_06"] }
+# 运行窗口任务栏图标（Windows 任务栏用窗口图标，需显式 set_icon；macOS 忽略，Dock 用 .app 图标）
+# 用 image 解码内嵌 PNG 图标 → RGBA → tao::window::Icon。
+image = "0.25"
+
+[build-dependencies]
+# Windows exe 图标注入（Explorer 文件图标）；交叉编译(cargo xwin)实证可用
+winresource = "0.1"
+
+[features]
+default = ["webui", "snapshot", "netprobe"]
+webui = ["dep:axum", "dep:tower-http", "dep:async-stream", "dep:futures-core"]
+snapshot = ["dep:sysinfo"]
+netprobe = []
+minimal = []
+
+# macOS 剪贴板快捷键（WRY 需自建 NSMenu，见 wry#clipboard 文档）
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.5", features = ["exception"] }
+objc2-foundation = { version = "0.2", features = ["NSString"] }
+

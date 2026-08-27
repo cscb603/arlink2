@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ARLink·星传 — 小到装U盘，远到跨地球</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
+body{background:#090d14;color:#c8cdd5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.78;overflow-x:hidden}
+
+/* ── ambient noise texture ── */
+body::before{content:'';position:fixed;inset:0;z-index:0;pointer-events:none;background:radial-gradient(ellipse 80% 60% at 50% -10%,rgba(245,158,11,.04) 0%,transparent 70%),radial-gradient(ellipse 60% 50% at 80% 90%,rgba(59,130,246,.03) 0%,transparent 70%)}
+main{position:relative;z-index:1}
+
+::selection{background:rgba(245,158,11,.35);color:#fff}
+
+/* ── hero ── */
+.hero{position:relative;padding:calc(40px + env(safe-area-inset-top,0px)) 24px 56px;text-align:center;overflow:hidden}
+.hero::before{content:'';position:absolute;top:-120px;left:50%;transform:translateX(-50%);width:320px;height:320px;border-radius:50%;background:radial-gradient(circle,rgba(245,158,11,.08) 0%,transparent 70%);pointer-events:none}
+.hero::after{content:'';position:absolute;bottom:0;left:20%;right:20%;height:1px;background:linear-gradient(90deg,transparent,rgba(245,158,11,.18),transparent)}
+.hero .badge{display:inline-flex;align-items:center;gap:6px;padding:6px 16px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.15);border-radius:24px;font-size:13px;color:#e5a50a;margin-bottom:20px;letter-spacing:.4px;backdrop-filter:blur(8px)}
+.hero .badge::before{content:'◆';font-size:8px}
+.hero .brand{font-size:clamp(32px,9vw,46px);font-weight:800;line-height:1.15;margin-bottom:12px;letter-spacing:-.8px}
+.hero .brand span{background:linear-gradient(135deg,#f59e0b 30%,#fbbf24 70%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.hero .punch{font-size:18px;color:#7a8290;margin-bottom:8px;line-height:1.6}
+.hero .proof{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:#5a6370;background:rgba(16,185,129,.06);border:1px solid rgba(16,185,129,.12);padding:6px 16px;border-radius:16px;margin-top:12px}
+.hero .proof::before{content:'●';color:#10b981;font-size:8px}
+
+/* ── section ── */
+.section{padding:48px 22px;max-width:520px;margin:0 auto}
+.section h2{font-size:22px;font-weight:700;margin-bottom:28px;color:#d4dae3;letter-spacing:-.3px;position:relative}
+.section h2::after{content:'';display:block;width:32px;height:3px;background:linear-gradient(90deg,#f59e0b,rgba(245,158,11,.2));margin-top:10px;border-radius:2px}
+
+/* ── comparison strip ── */
+.vs-row{display:flex;flex-direction:column;gap:10px;margin-bottom:36px}
+.vs{display:flex;align-items:flex-start;gap:14px;padding:16px 18px;background:rgba(20,26,34,.7);border:1px solid rgba(30,39,51,.8);border-radius:16px;font-size:15px;color:#b0b8c2;backdrop-filter:blur(6px);transition:border-color .25s}
+.vs:hover{border-color:rgba(60,75,95,.6)}
+.vs .icon{font-size:22px;flex-shrink:0;margin-top:1px}
+.vs b{color:#e5a50a;font-weight:600}
+
+/* ── value card ── */
+.vc{background:linear-gradient(160deg,rgba(20,26,34,.9) 0%,rgba(24,32,42,.9) 100%);border:1px solid rgba(30,39,51,.7);border-radius:20px;padding:26px 22px;margin-bottom:12px;position:relative;overflow:hidden;transition:transform .2s,border-color .25s}
+.vc:hover{transform:translateY(-2px);border-color:rgba(245,158,11,.15)}
+.vc::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,rgba(245,158,11,.25),transparent)}
+.vc h3{font-size:19px;font-weight:700;color:#dde3ea;margin-bottom:5px;letter-spacing:-.1px}
+.vc p{font-size:15px;color:#7a8290;line-height:1.72}
+
+/* ── AI card ── */
+.ai-block{background:linear-gradient(155deg,rgba(15,23,42,.95) 0%,rgba(22,14,44,.95) 100%);border:1px solid rgba(139,92,246,.18);border-radius:20px;padding:26px 22px;margin:20px 0;position:relative;overflow:hidden}
+.ai-block::after{content:'🤖';position:absolute;right:16px;top:14px;font-size:36px;opacity:.12}
+.ai-block h3{font-size:19px;font-weight:700;color:#b08cf2;margin-bottom:8px}
+.ai-block p{font-size:15px;color:#8a8fa0;line-height:1.72}
+.ai-block .tag-row{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+.ai-block .tag{background:rgba(139,92,246,.08);color:#a78bfa;padding:5px 12px;border-radius:10px;font-size:12px;font-family:"SF Mono","Fira Code",monospace}
+
+/* ── stats ── */
+.stat-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:36px}
+.stat{text-align:center;padding:18px 12px;background:rgba(20,26,34,.7);border:1px solid rgba(30,39,51,.6);border-radius:16px}
+.stat .num{font-size:26px;font-weight:800;color:#f59e0b;line-height:1.1;margin-bottom:2px}
+.stat .label{font-size:12px;color:#5a6370;text-transform:uppercase;letter-spacing:.5px}
+
+/* ── steps ── */
+.steps{padding-left:24px;position:relative}
+.steps::before{content:'';position:absolute;left:10px;top:6px;bottom:6px;width:2px;background:linear-gradient(to bottom,rgba(245,158,11,.35),rgba(245,158,11,.06))}
+.step{padding:9px 0 9px 30px;position:relative}
+.step::before{content:'';position:absolute;left:-16px;top:15px;width:10px;height:10px;border-radius:50%;background:#f59e0b;box-shadow:0 0 12px rgba(245,158,11,.3)}
+.step strong{font-size:16px;color:#d4dae3;display:block}
+.step span{font-size:14px;color:#6b7380;margin-top:2px;display:block}
+
+/* ── faq ── */
+.faq{margin-top:36px;padding-top:28px;border-top:1px solid rgba(26,34,48,.8)}
+.faq .q{font-size:16px;font-weight:600;color:#c8cdd5;margin-bottom:4px}
+.faq .a{font-size:15px;color:#6b7380;margin-bottom:20px;line-height:1.72}
+
+/* ── footer ── */
+.footer{padding:44px 24px calc(44px + env(safe-area-inset-bottom,0px));text-align:center;max-width:520px;margin:0 auto;border-top:1px solid rgba(26,34,48,.6);position:relative}
+.footer::before{content:'';position:absolute;top:-1px;left:30%;right:30%;height:1px;background:rgba(245,158,11,.15)}
+.footer .tagline{font-size:22px;font-weight:800;background:linear-gradient(135deg,#f59e0b,#fbbf24);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;margin-bottom:8px}
+.footer .sub{font-size:14px;color:#5a6370;margin-bottom:16px;letter-spacing:.3px}
+.footer .meta{font-size:13px;color:#404858}
+.footer .meta a{color:#5a6370;text-decoration:none;border-bottom:1px solid rgba(90,99,112,.3);padding-bottom:1px;transition:border-color .2s}
+.footer .meta a:hover{border-color:#f59e0b}
+
+/* ── animation ── */
+@keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
+.vc,.ai-block{animation:fadeUp .5s ease-out both}
+.vc:nth-child(3){animation-delay:.05s}
+.vc:nth-child(4){animation-delay:.1s}
+.vc:nth-child(5){animation-delay:.15s}
+.vc:nth-child(6){animation-delay:.2s}
+.vc:nth-child(7){animation-delay:.25s}
+.vc:nth-child(8){animation-delay:.3s}
+
+/* ── desktop ── */
+@media(min-width:640px){
+  .section,.footer{padding-left:40px;padding-right:40px}
+  .vc{padding:30px 28px}
+}
+</style>
+</head>
+<body>
+<main>
+
+<!-- ── HERO ── -->
+<div class="hero">
+  <div class="badge">永久免费 · 无广告 · 无会员</div>
+  <div class="brand">ARLink<span>·星传</span></div>
+  <p class="punch">小到装 U 盘，远到跨地球。<br>22MB，免安装，打开就连。</p>
+  <div class="proof">中国 ↔ 硅谷 实测打通</div>
+</div>
+
+<!-- ── COMPARISON ── -->
+<div class="section">
+  <h2>微信、隔空投送都有了<br>为什么还要这个？</h2>
+
+  <div class="vs-row">
+    <div class="vs"><span class="icon">💬</span> <b>微信</b>&nbsp; 能发文件，但几百 MB 起步，带着聊天记录、朋友圈越来越臃肿。</div>
+    <div class="vs"><span class="icon">📱</span> <b>隔空投送</b>&nbsp; 只能苹果之间用。Mac 和 Win 不通，必须面对面。</div>
+    <div class="vs"><span class="icon">☁️</span> <b>网盘</b>&nbsp; 上传要等、下载要会员、文件躺在别人服务器上。</div>
+  </div>
+
+  <!-- ── STAT STRIP ── -->
+  <div class="stat-row">
+    <div class="stat"><div class="num">22MB</div><div class="label">U盘带走</div></div>
+    <div class="stat"><div class="num">0</div><div class="label">安装步骤</div></div>
+    <div class="stat"><div class="num">∞</div><div class="label">不限大小</div></div>
+  </div>
+
+  <!-- ── VALUE CARDS ── -->
+  <h2>好在哪里</h2>
+
+  <div class="vc">
+    <h3>📦 小到装 U 盘，不用安装</h3>
+    <p>22MB 单文件，拷进 U 盘插哪台电脑都能跑。不像微信几百 MB 起步，越用越臃肿。</p>
+  </div>
+  <div class="vc">
+    <h3>🌍 跨网 · 跨地球</h3>
+    <p>自动判断 WiFi，同网秒连。不在同一个网也没事——点一下邀请，全球都能通。硅谷实测。</p>
+  </div>
+  <div class="vc">
+    <h3>📸 不减画质，没有上限</h3>
+    <p>原图原样传过去，不改你一个像素。多大文件都行，没有传输限制。</p>
+  </div>
+  <div class="vc">
+    <h3>🖥 Mac ⇄ Windows</h3>
+    <p>隔空投送只能在苹果之间用。星传让你的 Mac 直接传给朋友的 Windows，反过来一样。</p>
+  </div>
+  <div class="vc">
+    <h3>🔐 自己的私密小圈子</h3>
+    <p>几个朋友装上，互传照片、分享文件、聊天。不用注册、不经过服务器。你的圈子你说了算。</p>
+  </div>
+  <div class="vc">
+    <h3>🎯 没有套路</h3>
+    <p>没有会员，没有限速，没有广告。免费，永远免费。下载就是全部功能。</p>
+  </div>
+
+  <!-- ── AI ── -->
+  <div class="ai-block">
+    <h3>你的 AI 也能用</h3>
+    <p>如果你本地有 AI 助手，告诉它星传在哪，它就能帮你传文件、发消息、查收件箱。微信和隔空投送做不到这个——这是星传跟任何传输软件最大的不同。</p>
+    <div class="tag-row">
+      <span class="tag">MCP 自动发现</span>
+      <span class="tag">5 个 AI 工具</span>
+      <span class="tag">AGENTS.md</span>
+    </div>
+  </div>
+
+  <!-- ── STEPS ── -->
+  <div style="margin-top:42px">
+    <h2>怎么开始</h2>
+    <div class="steps">
+      <div class="step"><strong>① 下载</strong><span>Mac 首次右键打开，Win 防火墙放行。就这一次。</span></div>
+      <div class="step"><strong>② 两边打开</strong><span>同 WiFi 自动连。跨网点 ✉️ 邀请，发段字给对方。</span></div>
+      <div class="step"><strong>③ 开始用</strong><span>拖文件、打字聊天。以后开机自动连。</span></div>
+    </div>
+  </div>
+
+  <!-- ── FAQ ── -->
+  <div class="faq">
+    <h2>还想问的</h2>
+    <div class="q">几个人组圈子，会不会跟别人混？</div>
+    <div class="a">不会。每人密钥不同。如果之前连过别人，点「🔗 连接」→「♻️ 重置连接」就行。</div>
+    <div class="q">安全吗？</div>
+    <div class="a">端到端加密。数据从你电脑直接到对方电脑，不经过任何人。</div>
+    <div class="q">AI 怎么接？</div>
+    <div class="a">包里有 AGENTS.md，AI 连上 127.0.0.1:8222 自动发现工具。</div>
+  </div>
+</div>
+
+<!-- ── FOOTER ── -->
+<div class="footer">
+  <div class="tagline">ARLink·星传</div>
+  <div class="sub">22MB · 免安装 · 跨网全球 · 不减画质 · 私密圈子 · AI 可用 · 永久免费</div>
+  <div class="meta">星TAP 出品 · <a href="https://github.com/cscb603/arlink2">github.com/cscb603/arlink2</a></div>
+</div>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,4 @@
+/target
+/dist-win
+*.zip
+.DS_Store

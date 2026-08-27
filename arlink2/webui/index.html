@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ARLink</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0f1419;--panel:#1a212b;--me:#3b82f6;--peer:#1e293b;--accent:#f59e0b;--txt:#e2e8f0;--muted:#64748b;--ok:#22c55e;--warn:#f97316;--err:#ef4444}
+html,body{height:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;background:var(--bg);color:var(--txt);display:flex;justify-content:center;font-size:16px}
+.app{width:100%;max-width:820px;height:100vh;display:flex;flex-direction:column;background:var(--bg);position:relative;margin:0 auto;overflow:hidden}
+
+/* ── 头部 ── */
+header{height:56px;padding:0 16px;background:var(--panel);border-bottom:1px solid #0f172a;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+header .title{font-size:17px;font-weight:600;letter-spacing:.3px}
+header .status-wrap{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);max-width:45%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+header .dot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
+header .dot.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+header .dot.off{background:var(--err)}
+header .dot.wait{background:var(--warn);animation:pulse 1.2s ease-in-out infinite}
+header .code{font-weight:700;color:var(--accent);font-size:13px;background:rgba(245,158,11,.12);padding:3px 10px;border-radius:12px}
+header .actions{display:flex;gap:6px;align-items:center}
+header .icon-btn,header .text-btn{background:none;border:none;font-size:15px;color:var(--muted);cursor:pointer;padding:6px 8px;border-radius:10px;transition:all .15s;display:flex;align-items:center;gap:5px}
+header .icon-btn:hover,header .text-btn:hover{color:var(--txt);background:rgba(255,255,255,.06)}
+header .text-btn{color:var(--accent);font-weight:600}
+
+/* ── 折叠连接面板 ── */
+#conn-panel{flex-shrink:0;background:var(--panel);border-bottom:1px solid #0f172a;transition:max-height .25s ease;overflow:hidden;max-height:38px}
+#conn-panel.open{max-height:420px}
+#conn-bar{height:38px;padding:0 16px;display:flex;align-items:center;justify-content:space-between;font-size:14px;color:var(--muted)}
+#conn-bar b{font-weight:600;color:var(--txt)}
+#conn-bar button{font-size:13px;color:var(--accent);background:none;border:none;cursor:pointer;padding:4px 8px}
+#conn-body{padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.conn-hint{font-size:12px;color:var(--muted);line-height:1.6}
+
+/* ── 伙伴 chips ── */
+#chips-wrap{padding:8px 16px 4px;background:var(--bg);border-bottom:1px solid #0f172a;flex-shrink:0}
+#chips{display:flex;gap:8px;flex-wrap:wrap}
+#chips:empty{display:none}
+.chip{font-size:14px;padding:5px 14px;border-radius:16px;background:var(--peer);color:var(--txt);cursor:pointer;border:1.5px solid transparent;user-select:none;display:flex;align-items:center;gap:6px;transition:all .15s}
+.chip.sel{border-color:var(--accent);color:var(--accent);background:rgba(245,158,11,.1)}
+.chip .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex-shrink:0}
+.chip .via{font-size:11px;color:var(--muted);margin-left:2px}
+
+/* ── 聊天区 ── */
+main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:10px;background:var(--bg)}
+.row{display:flex;flex-direction:column;gap:3px;max-width:78%}
+.row.peer{align-self:flex-start;align-items:flex-start}
+.row.me{align-self:flex-end;align-items:flex-end}
+.bubble{padding:11px 15px;border-radius:18px;font-size:16px;line-height:1.55;word-break:break-word;user-select:text}
+.row.peer .bubble{background:var(--peer);border-top-left-radius:5px}
+.row.me .bubble{background:var(--me);border-top-right-radius:5px}
+.bubble .pending,.bubble .fail{font-size:11px;margin-left:6px;opacity:.8}
+.meta{font-size:12px;color:var(--muted);padding:0 4px}
+.sys{text-align:center;font-size:13px;color:var(--muted);padding:6px;animation:fadeIn .3s}
+@keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+
+/* ── 底部输入框 ── */
+.msg-box{padding:10px 14px 14px;background:var(--panel);border-top:1px solid #0f172a;display:flex;gap:10px;align-items:flex-end;flex-shrink:0}
+.msg-box textarea{flex:1;padding:12px 16px;border-radius:20px;border:1.5px solid #334155;background:var(--bg);color:var(--txt);font-size:16px;resize:none;min-height:48px;max-height:140px;overflow-y:auto;outline:none;font-family:inherit;line-height:1.5}
+.msg-box textarea:focus{border-color:var(--me)}
+.msg-box .send-btn{width:52px;height:48px;border-radius:20px;border:none;background:var(--me);color:#fff;font-size:14px;font-weight:700;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;transition:background .15s}
+.msg-box .send-btn:hover{background:#2563eb}
+.msg-box .icon-btn{width:40px;height:48px;border:none;background:none;color:var(--muted);font-size:22px;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;transition:color .15s}
+.msg-box .icon-btn:hover{color:var(--txt)}
+
+/* ── 连接断开提示 ── */
+#conn-banner{display:none;padding:8px 16px;background:var(--err);color:#fff;font-size:13px;text-align:center}
+#conn-banner.on{display:block}
+
+/* ── 拖拽 ── */
+#drop-mask{display:none;position:fixed;inset:0;background:rgba(15,20,25,.92);z-index:50;align-items:center;justify-content:center;font-size:24px;color:var(--accent)}
+#drop-mask.on{display:flex}
+
+/* ── inbox ── */
+#inbox-list{display:none;position:fixed;bottom:76px;right:16px;width:300px;max-height:260px;background:var(--panel);border:1px solid #334155;border-radius:14px;flex-direction:column;gap:4px;padding:8px;font-size:13px;overflow-y:auto;box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:20}
+#inbox-list.show{display:flex}
+.inbox-item{padding:6px 10px;border-radius:6px;background:#1e293b;display:flex;justify-content:space-between;align-items:center;cursor:pointer}
+.inbox-item:hover{background:#2b3a52}
+.inbox-item .size{color:var(--muted);font-size:12px}
+
+/* ── 空状态 ── */
+#empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);gap:12px;text-align:center;padding:20px}
+#empty-state.hidden{display:none}
+#empty-state .big{font-size:44px;opacity:.4}
+#empty-state .tip{font-size:14px;line-height:1.7;max-width:360px}
+#empty-state button{margin-top:4px;padding:10px 22px;border-radius:18px;border:none;background:var(--accent);color:#0f1419;font-size:15px;font-weight:600;cursor:pointer}
+
+/* ── 新手引导 ── */
+#guide-mask{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:100;display:none;align-items:center;justify-content:center}
+#guide-mask.on{display:flex}
+.guide-card{width:min(420px,92%);background:var(--panel);border:1px solid #334155;border-radius:20px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.guide-card h3{font-size:18px;margin-bottom:12px;color:var(--txt)}
+.guide-card p{font-size:15px;line-height:1.7;color:var(--muted);margin-bottom:16px}
+.guide-card .step{display:flex;gap:12px;align-items:flex-start;margin-bottom:12px}
+.guide-card .step .num{width:26px;height:26px;border-radius:50%;background:var(--accent);color:#0f1419;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.guide-card .step strong{color:var(--txt)}
+.guide-card .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+.guide-card button{padding:10px 20px;border-radius:12px;border:none;font-size:15px;font-weight:600;cursor:pointer}
+.guide-card .primary{background:var(--me);color:#fff}
+.guide-card .secondary{background:#1e293b;color:var(--txt)}
+/* ── 邀请对话框 ── */
+#invite-overlay{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:90;display:none;align-items:center;justify-content:center}
+#invite-dlg{width:min(460px,90%);background:var(--panel);border:1px solid #334155;border-radius:20px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+#invite-dlg button{padding:10px 16px;border-radius:12px;border:none;font-size:13px;cursor:pointer}
+#invite-dlg .primary{background:var(--accent);color:#0f1419;font-weight:600}
+#invite-dlg .secondary{background:#1e293b;color:var(--txt)}
+/* ── 文件传输进度条（v2.2） ── */
+#progress-bar{position:absolute;bottom:60px;left:0;right:0;height:36px;background:var(--panel);border-top:1px solid #334155;display:flex;align-items:center;padding:0 12px;gap:10px;z-index:20;transition:opacity .3s}
+#progress-bar.hidden{opacity:0;pointer-events:none}
+#progress-bar .progress-inner{height:6px;background:var(--me);border-radius:3px;transition:width .3s ease;min-width:4px}
+#progress-bar .progress-label{font-size:12px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ── 定时面板（v2.2） ── */
+#schedule-overlay{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:90;display:none;align-items:center;justify-content:center}
+#schedule-dlg{width:min(420px,90%);background:var(--panel);border:1px solid #334155;border-radius:20px;padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.5);max-height:80vh;overflow-y:auto}
+#schedule-dlg h3{font-size:17px;margin-bottom:16px}
+.sched-row{display:flex;gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
+.sched-row input,.sched-row select{flex:1;min-width:80px;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:var(--bg);color:var(--txt);font-size:13px;outline:none}
+.sched-row input:focus{border-color:var(--accent)}
+.sched-row button{padding:8px 16px;border-radius:10px;border:none;background:var(--accent);color:#0f1419;font-weight:600;font-size:13px;cursor:pointer}
+.sched-item{display:flex;align-items:center;justify-content:space-between;padding:8px 6px;border-bottom:1px solid #1e293b;font-size:13px}
+/* ── 底部版权 ── */
+.app-footer{text-align:center;font-size:11px;color:var(--muted);padding:8px 16px 14px}
+.sched-item .icon-btn{background:none;border:none;font-size:14px;cursor:pointer;padding:4px;color:var(--muted)}
+.sched-item .icon-btn:hover{color:var(--err)}
+/* ── 连接面板分区 ── */
+.conn-section{margin-bottom:10px}
+.conn-section-label{font-size:12px;font-weight:600;color:var(--txt);margin-bottom:6px}
+.conn-line{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.conn-line input{flex:1;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-secondary);color:var(--fg);font-size:13px;outline:none}
+.conn-line input:focus{border-color:var(--accent)}
+.conn-line button{white-space:nowrap;padding:8px 14px;border-radius:8px;border:none;font-size:12px;cursor:pointer}
+.conn-hint{font-size:12px;color:var(--muted);margin-top:4px}
+/* ── 图片消息（v2.2 P0-1 对话框发图） ── */
+.bubble img.img-thumb{max-width:240px;max-height:280px;border-radius:12px;cursor:pointer;display:block}
+#img-lightbox{display:none;position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:120;align-items:center;justify-content:center;flex-direction:column;gap:12px}
+#img-lightbox.on{display:flex}
+#img-lightbox img{max-width:92vw;max-height:82vh;border-radius:8px;cursor:default}
+#img-lightbox .lb-tip{color:var(--muted);font-size:13px}
+/* ── 自动更新横幅（v2.2 P0-2） ── */
+.update-banner{display:none;align-items:center;gap:8px;padding:9px 16px;background:linear-gradient(90deg,#14302a,#1e3a2f);border-bottom:1px solid #1f6f54;color:#d1fae5;font-size:14px;flex-shrink:0}
+.update-banner.on{display:flex}
+.update-banner b{color:#34d399;font-weight:700}
+.update-banner .ub-close{margin-left:auto;cursor:pointer;color:#6ee7b7;font-size:18px;line-height:1;padding:0 4px}
+/* ── 上次设备一键直达（v2.2 Phase 3） ── */
+.last-peer-btn{position:fixed;right:18px;bottom:18px;z-index:90;display:none;align-items:center;gap:6px;padding:10px 14px;border-radius:24px;border:1px solid #2dd4bf55;background:#0f3b36ee;color:#99f6e4;font-size:13px;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.4);backdrop-filter:blur(4px)}
+.last-peer-btn.on{display:flex}
+.last-peer-btn:hover{background:#134e44ee;border-color:#2dd4bf}
+</style>
+</head>
+<body>
+
+<button class="last-peer-btn" id="last-peer-btn" onclick="lastPeerQuick()" title="一键切回上次聊天的设备">↩ 上次设备</button>
+<div class="app" id="app">
+  <div id="update-banner" class="update-banner">🔄 发现新版本 <b id="ub-version"></b>，重启 ARLink 即可完成更新<span class="ub-close" onclick="document.getElementById('update-banner').classList.remove('on')" title="稍后">×</span></div>
+  <div id="conn-banner">⚠️ 跟本地服务走散了…请确认程序还在运行，必要时重启。</div>
+  <div id="drop-mask">📥 松开发送</div>
+
+  <header>
+    <div class="title">ARLink · 星TAP</div>
+    <div class="status-wrap">
+      <span class="dot wait" id="status-dot"></span>
+      <span id="peer-status">正在准备连接…</span>
+      <span class="code" id="code-val" title="你的邀请码，点击即可复制">--</span>
+    </div>
+    <div class="actions">
+      <button class="text-btn accent" onclick="showInviteDlg()" title="点这里 → 复制邀请文本 → 发给好友，对方粘贴即可连通">✉️ 邀请</button>
+      <button class="text-btn" onclick="toggleConnPanel()" title="连接管理">🔗 连接</button>
+      <button class="text-btn" onclick="showScheduleDlg()" title="定时消息">⏰</button>
+      <button class="icon-btn" onclick="doReconnect()" title="重新搜索附近的设备和已配对伙伴">📡</button>
+      <button class="icon-btn" onclick="showGuide()" title="新手引导">❓</button>
+    </div>
+  </header>
+
+  <div id="conn-panel">
+    <div id="conn-bar">
+      <span><b>连接管理</b></span>
+      <button onclick="toggleConnPanel()">收起</button>
+    </div>
+    <div id="conn-body">
+      <div class="conn-section">
+        <div class="conn-section-label">📨 拉新伙伴入圈（从没连过的电脑）</div>
+        <div class="conn-line">
+          <button class="primary" onclick="showInviteDlg()" style="flex:1;font-size:13px">✉️ 邀请好友</button>
+          <input type="text" id="pair-code" placeholder="粘贴对方发来的整段邀请" onkeydown="if(event.key==='Enter')doPairConnect()" style="flex:2">
+          <button class="accent" onclick="doPairConnect()" title="对方发来的邀请文字整段粘贴到这里，点此连接">连接</button>
+        </div>
+        <div class="conn-hint" style="color:var(--muted);font-size:12px">点击「邀请好友」→ 复制 → 微信发过去。对方整段粘贴到左边框 → 点连接。先连一次，以后永久免操作。</div>
+      </div>
+      <div class="conn-section">
+        <div class="conn-section-label" style="color:var(--muted)">🔧 高级选项（同WiFi手动连 / 旧版暗号）</div>
+        <div class="conn-line" style="font-size:12px;color:var(--muted)">
+          <span>本机IP: <span id="local-ip">检测中…</span>  · 端口: <span id="local-port">-</span></span>
+        </div>
+        <div class="conn-line">
+          <input type="text" id="connect-ip" placeholder="对方IP，如 192.168.1.5" onkeydown="if(event.key==='Enter')doManualConnect()" style="flex:1">
+          <button onclick="doManualConnect()" title="填对方IP直连">本地直连</button>
+          <button class="secondary" onclick="doScanLan()">搜索附近</button>
+        </div>
+        <div class="conn-line">
+          <button onclick="doReset()" style="background:#1e293b;color:var(--err);border:1px solid rgba(239,68,68,.3);padding:6px 12px;font-size:12px;border-radius:8px">♻️ 重置连接（遇异常时使用）</button>
+          <button onclick="doCleanup()" style="background:#1e293b;color:var(--muted);padding:6px 12px;font-size:12px;border-radius:8px">🗑 清理旧文件</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="chips-wrap"><div id="chips"></div></div>
+
+  <div id="empty-state">
+    <div class="big">👋</div>
+    <div class="tip" id="empty-text">
+      还没有伙伴在线<br>
+      点右上角 <b>✉️ 邀请</b> → 复制 → 微信发给好友 → 对方粘贴即连
+    </div>
+    <button onclick="toggleConnPanel()">打开连接管理</button>
+  </div>
+
+  <main id="chat"></main>
+
+  <!-- v2.2: 文件传输进度条 -->
+  <div id="progress-bar" class="hidden"></div>
+
+  <div id="inbox-list"></div>
+
+  <div class="msg-box">
+    <input type="file" id="file-input" multiple style="display:none" onchange="onFiles(this.files)">
+    <button class="icon-btn" onclick="document.getElementById('file-input').click()" title="发送文件">📎</button>
+    <input type="file" id="img-input" accept="image/*" style="display:none" onchange="onImagePick(this.files)">
+    <button class="icon-btn" onclick="document.getElementById('img-input').click()" title="发送图片（缩略图预览，原图走加密管道）">🖼️</button>
+    <textarea id="msg-input" placeholder="输入消息…" rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();doSend()}"></textarea>
+    <button class="send-btn" onclick="doSend()" title="发送消息">发送</button>
+    <button class="icon-btn" onclick="toggleInbox()" title="收件箱" id="inbox-btn">📥</button>
+  </div>
+
+  <div class="app-footer">ARLink v2.2 · 星TAP 出品 · 点对点加密  </div>
+</div>
+
+<div id="invite-overlay" onclick="closeInviteDlg(event)">
+  <div id="invite-dlg" onclick="event.stopPropagation()">
+    <h3 style="margin:0 0 8px 0;font-size:15px">📨 邀请好友</h3>
+    <p style="margin:0 0 12px 0;font-size:13px;color:var(--muted)">把下整段文字发给好友，对方收到后全选复制 → 打开 ARLink → 点「连接」→ 粘贴到输入框 → 自动连通。连上一次以后就不用了。</p>
+    <textarea id="invite-text" style="width:100%;height:100px;background:var(--panel);color:var(--txt);border:1px solid var(--peer);border-radius:8px;padding:10px;font-size:12px;font-family:var(--mono);resize:none;box-sizing:border-box;cursor:text" onclick="this.select()" onfocus="this.select()"></textarea>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="primary" onclick="copyInvite()" style="flex:1" id="invite-copy-btn">📋 复制邀请</button>
+      <button class="secondary" onclick="closeInviteDlg()">关闭</button>
+    </div>
+    <p style="margin:8px 0 0 0;font-size:12px;color:var(--muted);text-align:center" id="invite-copy-msg"></p>
+  </div>
+</div>
+
+<div id="guide-mask">
+  <div class="guide-card">
+    <h3>🚀 3 步开始使用 ARLink</h3>
+    <div class="step"><div class="num">1</div><div><strong>邀请好友：</strong>点右上角 <b>✉️ 邀请</b> → 复制整段文字 → 微信/QQ 发给朋友。</div></div>
+    <div class="step"><div class="num">2</div><div><strong>朋友粘贴：</strong>对方收到后复制整段文字 → 打开 ARLink → 点 <b>🔗 连接</b> → 粘贴到输入框 → 点连接。跨网自动连通。</div></div>
+    <div class="step"><div class="num">3</div><div><strong>开始：</strong>连上后发消息或拖文件，以后开机自动连上，不用再操作。</div></div>
+    <div class="actions">
+      <button class="secondary" onclick="closeGuide(false)">不再提示</button>
+      <button class="primary" onclick="closeGuide(true)">知道了</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ═══════════ 初始化 ═══════════
+const TOKEN=new URLSearchParams(location.search).get('token')||'';
+const MY_CODE=new URLSearchParams(location.search).get('code')||'__SERVER_CODE__';
+let MY_NODE_ID=new URLSearchParams(location.search).get('node')||'__SERVER_NODE_ID__';
+let PEERS=[],TARGET='',ALIASES={},INBOX=[],LATEST_CURSOR=0,failCount=0,FILE_PATHS=[];
+let bootPhase=0;
+
+let _healthCached=null; // v2.2.1: 缓存 /api/health 结果，避免重复 fetch
+
+// ═══════════ 剪贴板快捷键 ═══════════
+// macOS：Rust 侧已安装 NSMenu（Cut/Copy/Paste/Select All），由系统处理。
+// Windows：WRY 不转发 Ctrl+C/V，JS 层兜底（只用 execCommand，不 preventDefault）。
+if(!/Mac|iPhone|iPad/.test(navigator.platform)){
+  document.addEventListener('keydown', function(e){
+    if((e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey){
+      var k=e.key.toLowerCase();
+      if(k==='c'){ document.execCommand('copy'); }
+      else if(k==='v'){ document.execCommand('paste'); }
+      else if(k==='a'){ document.execCommand('selectAll'); }
+      else if(k==='x'){ document.execCommand('cut'); }
+    }
+  });
+}
+
+// ═══════════ 预加载健康信息（boot 函数前置） ═══════════
+(async function preloadHealth(){
+  try{
+    var r=await fetch('/api/health');
+    var d=await r.json();
+    _healthCached=d;
+    if(!MY_NODE_ID&&d.node_id) MY_NODE_ID=d.node_id;
+    if(d.local_ip) document.getElementById('local-ip').textContent=d.local_ip;
+    document.getElementById('local-port').textContent=d.tcp_port||'8120';
+  }catch(e){}
+})();
+
+document.querySelector('.guide-card h3').innerHTML='🚀 3 步开始使用 ARLink';
+document.querySelector('.guide-card .step:nth-child(2) b').textContent=MY_CODE;
+
+// 配对码显示 + 点击复制邀请
+const codeEl=document.getElementById('code-val');
+if(codeEl){
+  codeEl.textContent=MY_CODE;
+  codeEl.onclick=showInviteDlg;
+  codeEl.style.cursor='pointer';
+}
+
+// @@@ removed: fetchLocalIP() - merged into preloadHealth above
+
+(async function boot(){
+  for(let i=0;i<120;i++){
+    try{
+      const r=await fetch('/api/health');
+      const d=await r.json();
+      if(d.status==='ok'){
+        bootPhase=1;
+        loadAliases();
+        fetchInfo();
+        return;
+      }
+    }catch(e){}
+    await new Promise(r=>setTimeout(r,800));
+  }
+  document.getElementById('peer-status').textContent='服务启动超时，请重启应用';
+})();
+
+// ═══════════ 新手引导 ═══════════
+const GUIDE_KEY='arlink_guide_v1';
+function maybeShowGuide(){
+  const n=parseInt(localStorage.getItem(GUIDE_KEY)||'0',10);
+  if(n<3) document.getElementById('guide-mask').classList.add('on');
+}
+function showGuide(){document.getElementById('guide-mask').classList.add('on');}
+function closeGuide(remind){
+  document.getElementById('guide-mask').classList.remove('on');
+  const n=parseInt(localStorage.getItem(GUIDE_KEY)||'0',10);
+  if(remind) localStorage.setItem(GUIDE_KEY, Math.min(n+1,3));
+  else localStorage.setItem(GUIDE_KEY,'99');
+}
+// 启动不再自动弹引导——用户点右上角❓手动打开即可。
+// setTimeout(maybeShowGuide,900);
+
+// ═══════════ API ═══════════
+function api(path,opts={}){
+  const sep=path.includes('?')?'&':'?';
+  const url=TOKEN?path+sep+'token='+encodeURIComponent(TOKEN):path;
+  const ctrl=new AbortController();
+  const t=setTimeout(()=>ctrl.abort(),15000);
+  opts.signal=ctrl.signal;
+  return fetch(url,opts).then(r=>{clearTimeout(t);return r.json().catch(()=>({code:r.status}));});
+}
+
+// ═══════════ 连接面板 ═══════════
+function toggleConnPanel(){
+  const p=document.getElementById('conn-panel');
+  p.classList.toggle('open');
+}
+
+// ═══════════ 邀请对话框 ═══════════
+async function showInviteDlg(){
+  var alias='电脑';
+  try{
+    alias=localStorage.getItem('my_alias')||(document.querySelector('.chip.sel .name')||{}).textContent||'电脑';
+  }catch(e){}
+  var inviteText=document.getElementById('invite-text');
+  // 确保 MY_NODE_ID 已就绪：URL/预加载可能还没完成，第一次点击时主动等 health API
+  if(!MY_NODE_ID){
+    if(_healthCached && _healthCached.node_id){
+      MY_NODE_ID=_healthCached.node_id;
+    }else{
+      try{
+        var r=await fetch('/api/health?token='+encodeURIComponent(TOKEN));
+        var d=await r.json();
+        _healthCached=d;
+        if(d.node_id) MY_NODE_ID=d.node_id;
+      }catch(e){}
+    }
+  }
+  inviteText.value='【ARLink邀请】'+alias+' ('+MY_CODE+') 想和你连接\n复制整段 → 打开对方ARLink → 点「连接」→ 粘贴到输入框 → 自动连通\nar1:'+MY_CODE+':'+MY_NODE_ID;
+  document.getElementById('invite-overlay').style.display='flex';
+  document.getElementById('invite-copy-msg').textContent='';
+  inviteText.select();
+  try{ inviteText.setSelectionRange(0, 999999); }catch(e){}
+}
+function closeInviteDlg(ev){
+  if(ev&&ev.target!==ev.currentTarget)return;
+  document.getElementById('invite-overlay').style.display='none';
+}
+function copyInvite(){
+  const ta=document.getElementById('invite-text');
+  ta.select(); ta.setSelectionRange(0, 999999);
+  document.execCommand('copy');
+  document.getElementById('invite-copy-msg').textContent='✓ 已复制！请微信/QQ发给好友';
+  document.getElementById('invite-copy-btn').textContent='✅ 已复制';
+  setTimeout(function(){
+    document.getElementById('invite-copy-btn').textContent='📋 复制邀请';
+  },3000);
+}
+
+// ═══════════ 连接状态 ═══════════
+function fetchInfo(){
+  api('/api/peers').then(d=>{
+    PEERS=(d.peers||[]).filter(p=>p.online&&p.token_ok);
+    const dot=document.getElementById('status-dot');
+    const status=document.getElementById('peer-status');
+    const chat=document.getElementById('chat');
+    const empty=document.getElementById('empty-state');
+    const connHint=document.getElementById('conn-hint');
+
+    const hasLan=PEERS.some(p=>isLanPeer(p));
+    const hasRemote=PEERS.some(p=>!isLanPeer(p));
+
+    if(PEERS.length===0){
+      dot.className='dot wait';
+      status.textContent='还没有伙伴在线';
+      empty.classList.remove('hidden');
+      chat.style.display='none';
+      if(connHint) connHint.textContent='未检测到附近设备：可点「搜索附近」再扫一次，或用暗号远程连接';
+    }else{
+      if(!PEERS.some(p=>pk(p)===TARGET)) TARGET='';
+      const p=PEERS.find(p=>pk(p)===TARGET)||PEERS[0];
+      const name=ALIASES[pk(p)]||p.device;
+      const via=isLanPeer(p)?'本地':'远程';
+      dot.className='dot on';
+      status.textContent=(PEERS.length>1?PEERS.length+'个伙伴 · ':'')+name+' · '+via;
+      empty.classList.add('hidden');
+      chat.style.display='flex';
+      if(bootPhase<2) sysMsg('✅ 接上 '+name+' 了（'+via+'）');
+      bootPhase=2;
+      if(connHint){
+        if(hasLan) connHint.textContent='已自动发现同WiFi设备，点左侧列表即可，无需手动连接';
+        else if(hasRemote) connHint.textContent='当前为远程连接，传输会经加密P2P通道';
+      }
+    }
+    renderChips();
+    refreshLastPeerBtn();
+    markConn(true);
+  }).catch(()=>{
+    markConn(false);
+    setTimeout(fetchInfo,2000);
+  });
+}
+
+function isLanPeer(p){
+  if(!p.ip)return false;
+  const s=p.ip.toString();
+  return s!=='0.0.0.0' && !s.startsWith('127.');
+}
+
+let healthy=true;
+function markConn(ok){
+  if(ok){healthy=true;failCount=0;document.getElementById('conn-banner').classList.remove('on');}
+  else{failCount++;if(failCount>=3){healthy=false;document.getElementById('conn-banner').classList.add('on');}}
+}
+
+// ═══════════ 设备 Chip ═══════════
+function pk(p){return p.node_id||(p.ip+':'+p.tcp_port)}
+function renderChips(){
+  const c=document.getElementById('chips');
+  // 先加入「📢 小组」chip
+  let html='<div class="chip'+(TARGET==='__group__'?' sel':'')+'" onclick="pickGroup()" title="群聊广播（发消息给所有在线设备）"><span class="dot"></span>📢 小组</div>';
+  c.innerHTML=html+PEERS.map(p=>{
+    const k=pk(p),name=ALIASES[k]||p.device,sel=k===TARGET?' sel':'';
+    const via=isLanPeer(p)?'':' · 远程';
+    return '<div class="chip'+sel+'" onclick="pick(\''+k+'\')" title="点击选择聊天对象"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
+  }).join('');
+}
+function pick(k){TARGET=k;renderChips();}
+function pickGroup(){TARGET='__group__';renderChips();}
+// 上次设备一键直达：拉取服务端记录的上次对端 key，若在线则切到它。
+async function lastPeerQuick(){
+  try{
+    const r=await fetch('/api/last_peer?token='+encodeURIComponent(TOKEN));
+    const d=await r.json();
+    const k=d.last_peer;
+    if(!k){sysMsg('ℹ️ 还没有发送记录');return;}
+    if(!PEERS.some(p=>pk(p)===k)){sysMsg('ℹ️ 上次的设备「'+k+'」当前不在线');return;}
+    pick(k);
+    sysMsg('↩ 已切回上次设备');
+  }catch(e){sysMsg('⚠️ 读取上次设备失败');}
+}
+// 启动后拉取上次设备，若在线则显示悬浮按钮。
+async function refreshLastPeerBtn(){
+  try{
+    const r=await fetch('/api/last_peer?token='+encodeURIComponent(TOKEN));
+    const d=await r.json();
+    const k=d.last_peer;
+    const btn=document.getElementById('last-peer-btn');
+    if(k&&PEERS.some(p=>pk(p)===k))btn.classList.add('on');
+    else btn.classList.remove('on');
+  }catch(e){}
+}
+
+// ═══════════ 连接操作 ═══════════
+function doManualConnect(){
+  const ip=document.getElementById('connect-ip').value.trim();
+  if(!ip)return sysMsg('先填个IP地址哦');
+  api('/api/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ip:ip,tcp_port:8120,api_port:8221})})
+    .then(d=>{if(d.connected)sysMsg('✅ 连上 '+ip+' 了！');else sysMsg('❌ 没连上: '+(d.error||'对方没回应'));toggleConnPanel();})
+    .catch(()=>sysMsg('❌ 连不上，对方在线吗？'));
+}
+function doPairConnect(){
+  const code=document.getElementById('pair-code').value.trim();
+  if(!code)return sysMsg('请粘贴对方发来的邀请文字（整段粘贴即可）');
+  sysMsg('🔍 正在连接…');
+  api('/api/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pair_code:code})})
+    .then(d=>{
+      if(!d.connected){sysMsg('😕 没连上：'+(d.error||'对方可能不在线'));return;}
+      sysMsg('🎉 连上了！'+((d.peer||{}).device||'伙伴')+' 已加入你的设备圈，以后自动连通');
+      document.getElementById('pair-code').value='';
+      toggleConnPanel();
+    })
+    .catch(()=>sysMsg('❌ 连接失败，再试一次？'));
+}
+function doScanLan(){
+  sysMsg('📡 正在搜索附近设备…');
+  api('/api/scan',{method:'POST'}).then(d=>{
+    const devs=d.devices||[];
+    if(devs.length)sysMsg('发现 '+devs.length+' 个设备：'+devs.map(x=>x.device).join(', '));
+    else sysMsg('附近没扫到其他设备，试试远程连接');
+  }).catch(()=>sysMsg('搜索失败'));
+}
+function doReconnect(){
+  sysMsg('🔄 重新搜索伙伴…');
+  fetch('/api/reconnect?token='+encodeURIComponent(TOKEN),{method:'POST'}).catch(()=>{});
+}
+function doCleanup(){
+  if(!confirm('清理超过30天的旧文件？'))return;
+  fetch('/api/cleanup?days=30&token='+encodeURIComponent(TOKEN),{method:'POST'}).then(r=>r.json()).then(d=>{
+    sysMsg('清理了 '+d.deleted+' 个文件，释放 '+(d.freed_bytes/1024/1024).toFixed(1)+'MB');
+  }).catch(()=>{});
+}
+let ID_CONFLICT=false; // 检测到身份撞车（两台设备 node_id 相同）时置真
+function doReset(){
+  const withId=ID_CONFLICT;
+  const tip=withId
+    ?'检测到设备身份重复：将清空已知设备并在重启后自动更换本机身份，继续？'
+    :'重置连接：清空当前连接的幽灵节点，保留真实设备的地址簿。继续？';
+  if(!confirm(tip))return;
+  sysMsg('🔄 正在重置连接…');
+  fetch('/api/reset?token='+encodeURIComponent(TOKEN)+(withId?'&identity=1':''),{method:'POST'}).then(r=>r.json()).then(d=>{
+    const n=d&&d.data&&d.data.cleared||0;
+    if(withId){ID_CONFLICT=false;sysMsg('已重置（清掉 '+n+' 个旧设备）。⚠️ 请重启 ARLink 完成身份更换');}
+    else sysMsg('已重置（清理 '+n+' 个虚假节点），正在重新发现…');
+    fetchInfo(); doReconnect();
+  }).catch(()=>sysMsg('重置失败'));
+}
+function doManualConnectByIP(ip){
+  document.getElementById('connect-ip').value=ip;
+  toggleConnPanel();
+  doManualConnect();
+}
+
+// ═══════════ 聊天 ═══════════
+function doSend(){
+  const el=document.getElementById('msg-input'),t=el.value.trim();
+  if(!t)return;
+  el.value='';el.style.height='auto';
+  const msgId='m_'+Date.now()+'_'+Math.random().toString(36).slice(2,7);
+  
+  // v2.2 群聊广播
+  if(TARGET==='__group__'){
+    bubble('me','📢 '+escapeHtml(t)+'<span class="pending" id="p-'+msgId+'">·</span>');
+    api('/api/broadcast',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})})
+      .then(d=>{
+        const span=document.getElementById('p-'+msgId);
+        if(d.error){
+          if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title=d.error}
+          sysMsg('❌ '+d.error);
+        }else{
+          if(span){span.textContent='✓';if(span.parentElement)span.parentElement.title='已广播给 '+d.count+' 台设备';}
+        }
+        if(d.error)sysMsg('❌ '+d.error);
+      })
+      .catch(()=>{
+        const span=document.getElementById('p-'+msgId);
+        if(span){span.textContent='';span.className='fail';span.textContent='未送达';}
+        sysMsg('广播发送失败');
+      });
+    return;
+  }
+  
+  // 一对一消息
+  const target=PEERS.find(p=>pk(p)===TARGET)||PEERS[0];
+  if(!target)return sysMsg('还没有伙伴在线，没法发消息');
+  bubble('me',escapeHtml(t)+'<span class="pending" id="p-'+msgId+'">·</span>');
+  api('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,to:curTarget()})})
+    .then(d=>{
+      const span=document.getElementById('p-'+msgId);
+      if(d.error){
+        if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title=d.error}
+        sysMsg('❌ '+d.error);
+      }else{
+        if(span) span.textContent='✓';
+      }
+    })
+    .catch(()=>{
+      const span=document.getElementById('p-'+msgId);
+      if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title='发送失败，可重试'}
+      sysMsg('❌ 发送失败：对方可能不在线');
+    });
+}
+function curTarget(){
+  if(TARGET==='__group__') return '';
+  const p=PEERS.find(p=>pk(p)===TARGET);
+  return p?pk(p):'';
+}
+
+// ═══════════ 文件发送 ═══════════
+// 原生窗口拖放入口（wry 注入）：拿到真实路径，文件夹自动 tar、大文件零拷贝，
+// 全部走 /api/send 后端管道，且尊重当前选中的发送目标。
+function __dragMask(on){
+  const m=document.getElementById('drop-mask');
+  if(m)m.classList.toggle('on',!!on);
+  if(!on)dragCounter=0;
+}
+async function nativeDrop(paths){
+  if(!paths||!paths.length)return;
+  for(const p of paths){
+    const name=String(p).split(/[\\/]/).filter(Boolean).pop()||p;
+    sysMsg('📤 正在发送 '+name+'…');
+    try{
+      const r=await fetch('/api/send?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p,to:curTarget()})});
+      const txt=await r.text();let d={};try{d=JSON.parse(txt)}catch(_){}
+      if(!r.ok)sysMsg('❌ '+name+' 发送失败：'+(d.error||txt||'请重试'));
+      else if(d.folder)sysMsg('📁 '+d.folder+' 文件夹发送已启动');
+      // 小文件直接入队即开始传，不提“队列”
+    }catch(e){sysMsg('❌ '+name+' 没送出去，请重试');}
+  }
+}
+async function onFiles(files){
+  if(!files.length)return;
+  for(const f of files){
+    sysMsg('📤 正在发送 '+f.name+'…');
+    try{
+      const r=await fetch('/api/upload?name='+encodeURIComponent(f.name)+'&to='+encodeURIComponent(curTarget())+'&token='+encodeURIComponent(TOKEN),{method:'POST',body:f});
+      const d=await r.json();
+      if(d.error)sysMsg('❌ '+f.name+': '+d.error);
+      else sysMsg('✅ '+f.name+' 送到了！');
+    }catch(e){sysMsg('❌ '+f.name+' 没送出去');}
+  }
+}
+
+// ═══════════ 对话框发图（v2.2 P0-1） ═══════════
+// 流程：浏览器 canvas 生成 ≤360px/≤40KB WebP 缩略图（不整图进聊天 JSON）
+// → 原图经 /api/upload 走 BLAKE3 文件管道（字节一致、去重/续传原样保留）
+// → 发送带 thumb 的消息，信封 msg_id 复用原图 msg_id → 对端点缩略图按 msg_id 懒加载原图。
+async function onImagePick(files){
+  if(!files||!files.length)return;
+  const f=files[0];
+  if(!f.type||!f.type.startsWith('image/')){sysMsg('请选择图片文件（📎 用于其他文件）');return;}
+  const target=curTarget();
+  if(!target){sysMsg('还没有伙伴在线，没法发图片');return;}
+  const url=URL.createObjectURL(f);
+  const msgId='img_'+Date.now()+'_'+Math.random().toString(36).slice(2,7);
+  // 乐观渲染：本地直接预览原图
+  bubble('me','<img class="img-thumb" onclick="window.open(\''+url+'\')" src="'+url+'"><span class="pending" id="p-'+msgId+'">·</span>','图片发送中…');
+  try{
+    const thumb=await makeThumb(f);           // 发送端缩略图（WebP data URL）
+    const up=await fetch('/api/upload?name='+encodeURIComponent(f.name)+'&to='+encodeURIComponent(target)+'&token='+encodeURIComponent(TOKEN),{method:'POST',body:f});
+    const ud=await up.json();
+    if(ud.error)throw new Error(ud.error);
+    const fileMsgId=ud.msg_id;                  // 原图文件 msg_id
+    const r=await api('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:f.name,to:target,thumb:thumb,file_msg_id:fileMsgId})});
+    const span=document.getElementById('p-'+msgId);
+    if(r.error){if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title=r.error;}sysMsg('❌ '+r.error);}
+    else if(span)span.textContent='✓';
+  }catch(e){
+    const span=document.getElementById('p-'+msgId);
+    if(span){span.textContent='';span.className='fail';span.textContent='✗';span.title='发送失败';}
+    sysMsg('❌ 图片没送出去：'+((e&&e.message)||e));
+  }
+}
+// 生成 ≤360px、≤40KB 的 WebP 缩略图（data URL）
+function makeThumb(file){
+  return new Promise((resolve)=>{
+    const img=new Image();const url=URL.createObjectURL(file);
+    img.onload=()=>{
+      const MAX=360;
+      const scale=Math.min(1,MAX/Math.max(img.width,img.height));
+      const w=Math.max(1,Math.round(img.width*scale)),h=Math.max(1,Math.round(img.height*scale));
+      const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+      const ctx=cv.getContext('2d');ctx.drawImage(img,0,0,w,h);
+      let q=0.85,data=cv.toDataURL('image/webp',q);
+      while(data.length>40000&&q>0.3){q-=0.1;data=cv.toDataURL('image/webp',q);}
+      URL.revokeObjectURL(url);resolve(data);
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);resolve('');};
+    img.src=url;
+  });
+}
+// 点缩略图 → 按 msg_id 懒加载原图（GET /api/inbox/file/:msg_id，二进制，走 BLAKE3 去重）
+function viewOrig(msgId){
+  const lb=document.getElementById('img-lightbox');
+  const img=document.getElementById('lb-img');
+  const tip=document.getElementById('lb-tip');
+  if(!msgId){tip.textContent='这条消息没有关联的原图';return;}
+  lb.classList.add('on');tip.textContent='正在加载原图…';img.src='';
+  fetch('/api/inbox/file/'+encodeURIComponent(msgId)+'?token='+encodeURIComponent(TOKEN))
+    .then(r=>{if(!r.ok)throw new Error('原图还没收到');return r.blob();})
+    .then(b=>{img.src=URL.createObjectURL(b);tip.textContent='点击空白处关闭';})
+    .catch(err=>{tip.textContent=err.message+'（稍等再点）';});
+}
+function closeLightbox(){document.getElementById('img-lightbox').classList.remove('on');}
+
+// ═══════════ 收件箱 ═══════════
+async function startInboxPoll(){
+  while(true){
+    try{
+      const r=await api('/api/ai/inbox?since='+LATEST_CURSOR+(LATEST_CURSOR?'&token='+encodeURIComponent(TOKEN):''));
+      const d=await r.json();
+      INBOX.push(...(d.messages||[]));
+      LATEST_CURSOR=d.latest_cursor||LATEST_CURSOR;
+      renderInbox();
+    }catch(e){}
+    await new Promise(r=>setTimeout(r,PEERS.length?2000:5000));
+  }
+}
+function renderInbox(){
+  const el=document.getElementById('inbox-btn');
+  if(INBOX.length)el.textContent='📥 '+INBOX.length;
+  else el.textContent='📥';
+}
+async function toggleInbox(){
+  const el=document.getElementById('inbox-list');
+  if(el.classList.contains('show')){el.classList.remove('show');return;}
+  el.classList.add('show');
+  el.innerHTML='<div style="color:var(--muted);text-align:center;padding:10px">加载中…</div>';
+  try{
+    const d=await api('/api/inbox');          // 每次打开拉全量文件清单（含路径）
+    INBOX=d.files||[];renderInbox();
+  }catch(e){}
+  el.innerHTML=INBOX.length?INBOX.map((f,i)=>'<div class="inbox-item" onclick="revealPath(INBOX['+i+'].path)" title="点击打开所在文件夹"><span>'+(f.mime==='inode/directory'?'📁':'📄')+' '+escapeHtml(f.filename||'文件')+' <span style="font-size:11px;color:var(--muted)">'+(f.from?'来自 '+escapeHtml(f.from):'')+'</span></span><span class="size">'+(f.size>0&&f.mime!=='inode/directory'?(f.size/1024).toFixed(1)+'KB':'')+'</span></div>').join(''):'<div style="color:var(--muted);text-align:center;padding:10px">收件箱空空的</div>';
+}
+
+// 让系统文件管理器打开并选中收到的文件（Mac=Finder / Win=资源管理器）
+async function revealPath(p){
+  if(!p){sysMsg('⚠️ 这条记录没有文件路径');return;}
+  try{
+    const r=await fetch('/api/reveal?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p})});
+    if(!r.ok)sysMsg('⚠️ 打开失败：'+await r.text());
+  }catch(e){sysMsg('⚠️ 打开失败，请到 下载/ARLink 文件夹里找');}
+}
+
+// 收到文件/文件夹 → 消息流里直接出一条带「打开文件夹」按钮的气泡
+function fileBubble(d){
+  const i=FILE_PATHS.push(d.path||'')-1;
+  const isDir=!!d.is_dir||d.mime==='inode/directory';
+  const icon=isDir?'📁':'📄';
+  const label=isDir?'文件夹':'文件';
+  bubble('peer',icon+' '+escapeHtml(d.filename||label)+(!isDir&&d.size?' <span style="color:var(--muted);font-size:12px">('+(d.size/1024).toFixed(1)+'KB)</span>':'')+
+    '<br><button style="margin-top:6px;font-size:12px;padding:4px 12px;cursor:pointer" onclick="revealPath(FILE_PATHS['+i+'])">📂 打开'+(isDir?'该文件夹':'文件夹')+'</button>',
+    (d.from?('来自 '+(ALIASES[d.from]||d.from)+' · '):'')+'已存入 下载/ARLink');
+}
+
+// ═══════════ 别名 ═══════════
+function loadAliases(){fetch('/api/aliases?token='+encodeURIComponent(TOKEN)).then(r=>r.json()).then(a=>{ALIASES=a||{};}).catch(()=>{});}
+
+// ═══════════ 工具函数 ═══════════
+const chat=()=>document.getElementById('chat');
+function escapeHtml(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const SEEN_MSG=new Set();
+function seenOnce(id){
+  if(!id)return false;                 // 无 id 的旧版消息不去重，宁可重复不可丢
+  if(SEEN_MSG.has(id))return true;
+  SEEN_MSG.add(id);
+  if(SEEN_MSG.size>2000)SEEN_MSG.delete(SEEN_MSG.values().next().value);
+  return false;
+}
+function renderPeerMsg(d,isGroup){
+  if(seenOnce(d.msg_id))return;
+  document.getElementById('empty-state').classList.add('hidden');
+  chat().style.display='flex';
+  bubble('peer',(isGroup?'📢 ':'💬 ')+escapeHtml(d.text||''),d.from||(isGroup?' 群聊 ·':''));
+}
+
+// 文字消息增量补拉（与 SSE 并行，SSE 快、轮询不丢）：
+// 为什么必须有：后端 SSE 是 fire-and-forget 广播，只投递给「此刻正在订阅」的
+// 连接。EventSource 断线重连窗口、窗口被系统挂起、页面刚加载尚未订阅——这些
+// 期间到达的消息会被静默丢弃，而对端早已收到 Ack 显示「已送达」，
+// 于是出现「对方说发了，我这边毫无反应」。文件侧本就有 startInboxPoll 兜底，
+// 文字侧此前完全裸奔。此处补齐，与 startInboxPoll 同构。
+let MSG_CURSOR=0;
+async function startMessagePoll(){
+  // 首次拉取只用于对齐游标，不回放历史消息（避免每次开窗口刷屏）。
+  let first=true;
+  while(true){
+    try{
+      const d=await api('/api/messages?since='+MSG_CURSOR);  // api() 自带 token 且已解析 JSON
+      for(const m of (d.messages||[])){
+        if(first)seenOnce(m.msg_id);   // 只登记，不渲染
+        else renderPeerMsg({msg_id:m.msg_id,text:m.body,from:m.from_device},false);
+      }
+      MSG_CURSOR=d.latest_cursor||MSG_CURSOR;
+      first=false;
+    }catch(e){}
+    await new Promise(r=>setTimeout(r,3000));
+  }
+}
+
+function bubble(side,html,meta){
+  const row=document.createElement('div');row.className='row '+side;
+  const b=document.createElement('div');b.className='bubble';b.innerHTML=html;
+  row.appendChild(b);
+  if(meta){const m=document.createElement('div');m.className='meta';m.textContent=meta;row.appendChild(m);}
+  chat().appendChild(row);chat().scrollTop=chat().scrollHeight;
+}
+function sysMsg(t){
+  const empty=document.getElementById('empty-state');
+  empty.classList.add('hidden');
+  chat().style.display='flex';
+  const d=document.createElement('div');d.className='sys';d.textContent=t;
+  chat().appendChild(d);chat().scrollTop=chat().scrollHeight;
+}
+
+// ═══════════ SSE ═══════════
+(()=>{
+  if(!TOKEN)return;
+  // 后端 SSE 用「命名事件」（event: message 等），必须 addEventListener 按名监听，
+  // onmessage 只收无名事件——之前写错导致消息收到了却不显示（回归根因，勿再改回）。
+  let retry=0,es=null;
+  const J=e=>{try{return JSON.parse(e.data)}catch(_){return null}};
+  const connect=()=>{
+    es=new EventSource('/events?token='+encodeURIComponent(TOKEN));
+    es.onopen=()=>{retry=0;};
+    const openChat=()=>{document.getElementById('empty-state').classList.add('hidden');chat().style.display='flex';};
+    es.addEventListener('group_message',e=>{const d=J(e);if(!d)return;renderPeerMsg(d,true);});
+    es.addEventListener('message',e=>{const d=J(e);if(!d)return;openChat();
+      if(d.thumb){
+        bubble('peer','<img class="img-thumb" onclick="viewOrig(\''+d.msg_id+'\')" src="'+d.thumb+'">',(d.from||'')+(d.text?' · '+escapeHtml(d.text):''));
+      }else{
+        bubble('peer','💬 '+escapeHtml(d.text||''),d.from||'');
+      }});
+    es.addEventListener('update_available',e=>{const d=J(e);if(!d||!d.version)return;
+      document.getElementById('ub-version').textContent='v'+d.version;
+      document.getElementById('update-banner').classList.add('on');});
+    es.addEventListener('new_file',e=>{const d=J(e);if(!d)return;
+      openChat();fileBubble(d);});
+    es.addEventListener('peer',e=>{const d=J(e);if(!d)return;
+      if(d.online)sysMsg('✅ '+(d.device||'伙伴')+' 上线了');
+      fetchInfo();});
+    es.addEventListener('progress',e=>{const d=J(e);if(!d)return;
+      if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));
+      else if(d.percent!==undefined)sProgress(d.filename||'',d.percent);});
+    es.addEventListener('identity_conflict',e=>{const d=J(e);if(!d)return;
+      if(ID_CONFLICT)return; // 已提示过，不刷屏
+      ID_CONFLICT=true;
+      sysMsg('⚠️ 检测到另一台设备与本机身份重复（安装包被整包复制导致）。点右上角 ♻️ 一键修复，然后重启 ARLink');});
+    es.onerror=()=>{if(es){es.close();es=null;}retry=Math.min(retry+1,6);setTimeout(connect,Math.min(1000*retry,10000));};
+  };
+  connect();
+  // 文字兜底：SSE 之外的增量补拉轮询，防断线窗口丢消息
+  startMessagePoll();
+})();
+
+// ═══════════ 文件传输进度条 ═══════════
+let progressTimer=null;
+function sProgress(name,pct){
+  const el=document.getElementById('progress-bar');
+  if(!el)return;
+  el.classList.remove('hidden');
+  el.innerHTML='<div class="progress-inner" style="width:'+pct+'%"></div><span class="progress-label">📤 '+escapeHtml(name||'文件')+' '+pct+'%</span>';
+  clearTimeout(progressTimer);
+  if(pct>=100)progressTimer=setTimeout(()=>el.classList.add('hidden'),3000);
+}
+
+// ═══════════ 定时消息 ═══════════
+function showScheduleDlg(){
+  const o=document.getElementById('schedule-overlay');
+  if(o)o.style.display='flex';
+  refreshScheduleList();
+}
+function closeScheduleDlg(ev){
+  if(ev&&ev.target!==ev.currentTarget)return;
+  document.getElementById('schedule-overlay').style.display='none';
+}
+async function addSchedule(){
+  const at=document.getElementById('sched-at').value;
+  const text=document.getElementById('sched-text').value.trim();
+  const repeat=document.getElementById('sched-repeat').value;
+  if(!at||!text)return sysMsg('⏰ 请填写时间和消息内容');
+  // 目标：选中的对端，没有则发空（表示发给第一个在线对端）
+  const to=TARGET==='__group__'?'':TARGET;
+  try{
+    const r=await api('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({at,to,text,repeat})});
+    if(r.scheduled)sysMsg('⏰ 定时消息已安排：'+at+' 发送');
+    else sysMsg('❌ 安排失败');
+    document.getElementById('sched-at').value='';
+    document.getElementById('sched-text').value='';
+    refreshScheduleList();
+  }catch(e){sysMsg('❌ 安排定时消息失败');}
+}
+async function deleteSchedule(id){
+  try{
+    await api('/api/schedule/'+id,{method:'DELETE'});
+    refreshScheduleList();
+  }catch(e){sysMsg('❌ 删除失败');}
+}
+async function refreshScheduleList(){
+  const el=document.getElementById('schedule-list');
+  if(!el)return;
+  try{
+    const d=await api('/api/schedule');
+    const tasks=d.tasks||[];
+    el.innerHTML=tasks.length?tasks.map(t=>
+      '<div class="sched-item"><span>⏰ '+escapeHtml(t.at)+' '+escapeHtml(t.text)+' ('+(t.repeat==='Daily'?'每天':'一次')+')</span>'+
+      '<button class="icon-btn" onclick="deleteSchedule(\''+escapeHtml(t.id)+'\')" title="删除">🗑️</button></div>'
+    ).join(''):'<div style="color:var(--muted);padding:8px">暂无定时消息</div>';
+  }catch(e){el.innerHTML='<div style="color:var(--err)">加载失败</div>';}
+}
+
+// ═══════════ 拖拽上传 ═══════════
+let dragCounter=0;
+document.addEventListener('dragenter',e=>{e.preventDefault();dragCounter++;document.getElementById('drop-mask').classList.add('on');});
+document.addEventListener('dragleave',e=>{e.preventDefault();dragCounter--;if(dragCounter<=0){dragCounter=0;document.getElementById('drop-mask').classList.remove('on');}});
+document.addEventListener('dragover',e=>e.preventDefault());
+document.addEventListener('drop',e=>{e.preventDefault();dragCounter=0;document.getElementById('drop-mask').classList.remove('on');if(e.dataTransfer.files.length)onFiles(e.dataTransfer.files);});
+
+// 定期刷新设备列表
+setInterval(fetchInfo,8000);
+startInboxPoll();
+</script>
+
+<!-- v2.2: 定时消息面板 -->
+<div id="schedule-overlay" onclick="closeScheduleDlg(event)">
+  <div id="schedule-dlg">
+    <h3>⏰ 定时消息</h3>
+    <div class="sched-row">
+      <input type="time" id="sched-at" title="发送时间">
+      <select id="sched-repeat">
+        <option value="once">一次</option>
+        <option value="daily">每天</option>
+      </select>
+    </div>
+    <div class="sched-row">
+      <input type="text" id="sched-text" placeholder="消息内容…" onkeydown="if(event.key==='Enter')addSchedule()">
+      <button onclick="addSchedule()">添加</button>
+    </div>
+    <div style="margin-top:12px;border-top:1px solid #1e293b;padding-top:10px">
+      <strong style="font-size:13px;color:var(--muted)">已安排的任务</strong>
+      <div id="schedule-list" style="margin-top:8px"></div>
+    </div>
+    <div style="text-align:right;margin-top:12px">
+      <button class="secondary" style="padding:8px 16px;border-radius:10px;border:none;font-size:13px;background:#1e293b;color:var(--txt);cursor:pointer" onclick="closeScheduleDlg()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- v2.2 P0-1：图片原图灯箱（点缩略图按 msg_id 懒加载原图） -->
+<div id="img-lightbox" onclick="closeLightbox()">
+  <img id="lb-img" onclick="event.stopPropagation()">
+  <div class="lb-tip" id="lb-tip"></div>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,51 @@
+[package]
+name = "core_lib"
+version = "0.5.0"
+edition.workspace = true
+description = "通用 Rust 核心库 - 跨平台支持"
+
+[features]
+default = ["process", "path", "io", "hardware", "ui"]
+process = ["dep:sysinfo"]
+path = ["dep:dirs"]
+io = []
+async = ["dep:tokio"]
+mmap = ["dep:memmap2"]
+hardware = ["dep:num_cpus", "dep:rayon"]
+gpu = ["dep:wgpu"]
+self_check = []
+ui = ["dep:egui", "dep:eframe", "dep:image"]
+# AI Shell / MCP HTTP 服务框架（给 AI Agent 用），仅此 feature 下编译 axum/tokio
+mcp = ["dep:axum", "dep:tokio", "dep:serde_json"]
+# GUI 模式标记（给人用），供 shell::Mode::Gui 变体启用；实际窗口由 app 的 ui/eframe 提供
+gui = []
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+serde.workspace = true
+axum = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sysinfo = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+num_cpus = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["fs", "io-util"] }
+memmap2 = { version = "0.9", optional = true }
+wgpu = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+eframe = { workspace = true, optional = true }
+image = { version = "0.25", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
