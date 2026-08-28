@@ -224,6 +224,13 @@ struct SendReq {
     compress_force: Option<bool>,
 }
 
+/// 带宽连续暴跌（drop_streak >= 3）→ 暂停接收新发送任务（防打爆链路）。
+/// 复用 netprobe::SpeedWindow::should_pause_intake()，不改测速引擎。
+/// 返回 true 时调用方应拒绝 enqueue（回 HTTP 503，前端可识别）。
+async fn intake_paused(state: &Arc<AppState>) -> bool {
+    state.speed.read().await.should_pause_intake()
+}
+
 async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> Response {
     let path = PathBuf::from(&req.path);
 
@@ -279,6 +286,9 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
             compress_force: req.compress_force,
             delete_after: true, // 发送成功后删除临时 tar
         };
+        if intake_paused(&state).await {
+            return (StatusCode::SERVICE_UNAVAILABLE, "网络拥堵，暂时暂停发送").into_response();
+        }
         return match state.pipes.enqueue(task).await {
             Ok(()) => Json(json!({"queued": true, "msg_id": msg_id, "folder": dir_name, "archived_bytes": size}))
                 .into_response(),
@@ -300,6 +310,9 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
         compress_force: req.compress_force,
         delete_after: false,
     };
+    if intake_paused(&state).await {
+        return (StatusCode::SERVICE_UNAVAILABLE, "网络拥堵，暂时暂停发送").into_response();
+    }
     match state.pipes.enqueue(task).await {
         Ok(()) => Json(json!({"queued": true, "msg_id": msg_id})).into_response(),
         Err(crate::error::ArError::PipeSaturated) => {
@@ -354,6 +367,9 @@ async fn upload(
         compress_force: None,
         delete_after: true,
     };
+    if intake_paused(&state).await {
+        return (StatusCode::SERVICE_UNAVAILABLE, "网络拥堵，暂时暂停发送").into_response();
+    }
     match state.pipes.enqueue(task).await {
         Ok(()) => {
             Json(json!({"queued": true, "msg_id": msg_id, "size": body.len()})).into_response()
