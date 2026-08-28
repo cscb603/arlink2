@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARLink v2.2 发布打包脚本（Mac = .app + Win = .exe + 小白说明）
+# ARLink v2.2.1 发布打包脚本（Mac = .app + Win = .exe + 小白说明）
 # 用法：./pack_release.sh          # 同时打 Mac + Win 两个 zip
 #       ./pack_release.sh mac
 #       ./pack_release.sh win
@@ -10,7 +10,7 @@ MODE="${1:-all}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-VERSION="2.2.0"
+VERSION="2.2.1"
 DIST="$ROOT/../ARLink-dist-${VERSION}"
 mkdir -p "$DIST"
 
