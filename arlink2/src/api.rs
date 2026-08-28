@@ -285,6 +285,7 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
             msg_id: Some(msg_id.clone()),
             compress_force: req.compress_force,
             delete_after: true, // 发送成功后删除临时 tar
+            force_send: false, // 文件夹归档属自动场景，保留去重
         };
         if intake_paused(&state).await {
             return (StatusCode::SERVICE_UNAVAILABLE, "网络拥堵，暂时暂停发送").into_response();
@@ -309,6 +310,7 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
         msg_id: Some(msg_id.clone()),
         compress_force: req.compress_force,
         delete_after: false,
+        force_send: true, // 用户显式拖放发送：绕过内容去重，强制送达
     };
     if intake_paused(&state).await {
         return (StatusCode::SERVICE_UNAVAILABLE, "网络拥堵，暂时暂停发送").into_response();
@@ -366,6 +368,7 @@ async fn upload(
         msg_id: Some(msg_id.clone()),
         compress_force: None,
         delete_after: true,
+        force_send: true, // 浏览器拖放上传：绕过内容去重，强制送达
     };
     if intake_paused(&state).await {
         return (StatusCode::SERVICE_UNAVAILABLE, "网络拥堵，暂时暂停发送").into_response();

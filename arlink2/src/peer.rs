@@ -861,8 +861,12 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     let path_clone = path.clone();
     let file_hash = tokio::task::spawn_blocking(move || hash_file_blocking(&path_clone)).await??;
 
-    // §2.7 去重探询：本机曾收发过该内容 → 问对端是否已有（跳过重复传输）
-    let need_send = {
+    // §2.7 去重探询：本机曾收发过该内容 → 问对端是否已有（跳过重复传输）。
+    // 显式发送(force_send=true, 用户拖放/浏览器上传)不走去重：用户明确要发的文件必须送达对端，
+    // 否则会误标"已发送"而对方其实早已存有相同内容(去重索引持久化), 造成"发了但没收到"的困惑。
+    let need_send = if task.force_send {
+        true
+    } else {
         let hit = state.dedup.read().await.contains(&file_hash);
         if hit {
             match probe_peer_need(state, &peer, &file_hash).await {
@@ -964,7 +968,51 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     let streams = parallel_streams_for(state).await;
     let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > streams;
     if use_parallel {
-        let bins = split_into_bins(&missing, streams);
+        // 修正 v2.2.1 大文件死锁（Mac/Win 两端都收不到）：
+        // 接收端 recv_file_iroh 的 ProbeResume 分支会从 stream0 预读首个分片
+        // (peer.rs ~395)。旧并行实现把所有分片都丢进并行流、stream0 不发任何分片，
+        // 导致接收端永久阻塞在 read_frame(stream0) → 收不齐 → 不回 ACK → 发送端卡死。
+        // 故并行模式必须：① 首片固定在 stream0 发送；② 其余分片走并行流。
+        let first_idx = missing[0];
+        {
+            let mut f0 = tokio::fs::File::open(path).await?;
+            let mut b0 = vec![0u8; CHUNK_SIZE];
+            f0.seek(SeekFrom::Start(first_idx as u64 * CHUNK_SIZE as u64))
+                .await?;
+            let n0 = read_full(&mut f0, &mut b0).await?;
+            let p0 = if compress {
+                message::zstd_compress(&b0[..n0])?
+            } else {
+                b0[..n0].to_vec()
+            };
+            let env0 = Envelope {
+                msg_id: send_msg_id.clone(),
+                kind: MsgType::File,
+                pipe_level: PipeLevel::Send as u8,
+                from: state.device.clone(),
+                to: peer.device.clone(),
+                filename: Some(filename.clone()),
+                raw_filename: Some(raw_filename.clone()),
+                size,
+                chunk_idx: first_idx,
+                total_chunks: total,
+                resume_offset: 0,
+                mime: Some(mime.clone()),
+                blake3: Some(file_hash.clone()),
+                compress,
+                missing: None,
+                token_hash: state.token_hash.clone(),
+                priority: 1,
+                timestamp: chrono::Utc::now().timestamp(),
+                text: None,
+                extra: None,
+                node_id: None,
+                thumb: None,
+            };
+            write_frame(&mut stream, &env0, &p0).await?;
+            emit_progress(state, &msg_id, 1, missing_total, size);
+        }
+        let bins = split_into_bins(&missing[1..], streams);
         let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let done_env = Envelope {
             msg_id: String::new(),
@@ -1008,6 +1056,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
             let sent_c = Arc::clone(&sent);
             let compress_c = compress;
             let done_env_c = done_env.clone();
+            let token_hash_c = state.token_hash.clone();
 
             handles.push(tokio::spawn(async move {
                 let (s, r) = conn_c
@@ -1044,10 +1093,10 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
                         resume_offset: 0,
                         mime: Some(mime_c.clone()),
                         blake3: Some(file_hash_c.clone()),
-                        compress: compress_c,
-                        missing: None,
-                        token_hash: String::new(),
-                        priority: 1,
+                compress: compress_c,
+                missing: None,
+                token_hash: token_hash_c.clone(),
+                priority: 1,
                         timestamp: chrono::Utc::now().timestamp(),
                         text: None,
                         extra: None,

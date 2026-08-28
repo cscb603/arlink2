@@ -36,6 +36,9 @@ pub struct TransferTask {
     pub compress_force: Option<bool>,
     /// 发送成功后是否删除源文件（watcher outbox 用）。
     pub delete_after: bool,
+    /// 显式发送（用户拖放/浏览器上传）：绕过内容去重，强制把文件送达对端。
+    /// 自动场景（文件夹监控 watcher、AI MCP）保持 false，继续享受去重跳过。
+    pub force_send: bool,
 }
 
 /// 发送管道队列统计（对外 SSE `queue` 事件）。
@@ -182,16 +185,18 @@ mod tests {
                 msg_id: None,
                 compress_force: None,
                 delete_after: false,
+                force_send: false,
             };
             pipes.enqueue(t).await.unwrap();
         }
         let t = TransferTask {
-            path: PathBuf::from("/tmp/y"),
-            to: String::new(),
-            msg_id: None,
-            compress_force: None,
-            delete_after: false,
-        };
+                path: PathBuf::from("/tmp/y"),
+                to: String::new(),
+                msg_id: None,
+                compress_force: None,
+                delete_after: false,
+                force_send: false,
+            };
         let r = pipes.enqueue(t).await;
         assert!(matches!(r, Err(ArError::PipeSaturated)));
     }

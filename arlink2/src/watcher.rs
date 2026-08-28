@@ -93,6 +93,7 @@ pub async fn run_watcher(state: Arc<AppState>) {
                         msg_id: None,
                         compress_force: None,
                         delete_after: true, // spool 语义：发送成功后删除
+                        force_send: false,
                     };
                     match state.pipes.enqueue(task).await {
                         Ok(()) => tracing::info!("outbox 自动入队: {path:?}"),

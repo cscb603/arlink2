@@ -171,6 +171,7 @@ async fn handle_send_file(
         msg_id: Some(uuid::Uuid::new_v4().to_string()),
         compress_force: None,
         delete_after: false,
+        force_send: false,
     };
     match crate::peer::send_file(&state, &task).await {
         Ok(()) => ok(json!({"msg_id": task.msg_id.unwrap_or_default()})),

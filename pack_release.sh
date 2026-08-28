@@ -10,7 +10,7 @@ MODE="${1:-all}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-VERSION="2.2.1"
+VERSION="2.2.2"
 DIST="$ROOT/../ARLink-dist-${VERSION}"
 mkdir -p "$DIST"
 
