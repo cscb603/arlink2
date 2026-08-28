@@ -24,9 +24,20 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// v2.2: 大文件并行传输参数。
 /// 并行流数——固定 4，可由环境变量 `ARLINK_PARALLEL` 覆盖。
+/// v2.2.1: 已被 `SpeedWindow::recommended_concurrency()`（带宽驱动，2/4/8 路）接管，
+/// 此处仅作冷启动兜底基准（推荐并发冷启动返回 4，与默认一致）。
 const PARALLEL_STREAMS: usize = 4;
 /// 触发并行的最小文件字节（>256MB）。
-const PARALLEL_MIN_SIZE: u64 = 256 * 1024 * 1024;
+/// v2.2.1: 门槛从 256MB 降到 16MB，让中文件也能吃上并行（P0）。
+const PARALLEL_MIN_SIZE: u64 = 16 * 1024 * 1024;
+
+/// 单文件并行路数：由当前实测带宽推导（2/4/8 路），上限 8（防 OOM）。
+/// 复用 SpeedWindow::recommended_concurrency()，与 set_limit(文件数) 解耦。
+/// 冷启动（无样本）返回 4；连续带宽暴跌时自动收缩，连续上涨时自动拉满。
+async fn parallel_streams_for(state: &Arc<AppState>) -> usize {
+    let n = state.speed.read().await.recommended_concurrency();
+    n.clamp(1, 8) // 至少 1，至多 8
+}
 
 /// 接收端主循环空闲超时：两路（stream0 / 并行流 channel）都这么久没分片到达，
 /// 判定对端已异常消失，退出并保留 tmp 断点（下次可续传），避免任务永久挂起。
@@ -947,12 +958,13 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     let start_all = Instant::now();
     let mut sent_bytes: u64 = 0;
 
-    // v2.2: 大文件并行分片传输（>256MB + 足够分片数）
+    // v2.2.1: 大文件并行分片传输（>16MB + 足够分片数；并行路数由带宽动态推导）。
     // 所有并行流都走 conn.open_bi() 新建，不复用原有 stream。
     // 原有 stream 保留用于 ProbeResume 握手和最终 Ack。
-    let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > PARALLEL_STREAMS;
+    let streams = parallel_streams_for(state).await;
+    let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > streams;
     if use_parallel {
-        let bins = split_into_bins(&missing, PARALLEL_STREAMS);
+        let bins = split_into_bins(&missing, streams);
         let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let done_env = Envelope {
             msg_id: String::new(),
