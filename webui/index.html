@@ -448,11 +448,27 @@ function renderChips(){
   c.innerHTML=html+PEERS.map(p=>{
     const k=pk(p),name=ALIASES[k]||p.device,sel=k===TARGET?' sel':'';
     const via=isLanPeer(p)?'':' · 远程';
-    return '<div class="chip'+sel+'" onclick="pick(\''+k+'\')" title="点击选择聊天对象"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
+    return '<div class="chip'+sel+'" onclick="pick(\''+k+'\')" oncontextmenu="return renameAlias(\''+k+'\',\''+name.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+'\')" title="点击选择聊天对象 | 右键可重命名"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
   }).join('');
 }
 function pick(k){TARGET=k;renderChips();}
 function pickGroup(){TARGET='__group__';renderChips();}
+
+// 右键重命名设备：弹 prompt 输入新名字 → 存到 /api/aliases（persist 到 aliases.json）→ 本地刷新，消息来源自动跟随
+function renameAlias(k,oldName){
+  const cur=ALIASES[k]||oldName||'';
+  const nn=prompt('给这台设备起个名字（右键改名，消息来源会跟着显示这个名）:',cur);
+  if(nn===null||nn.trim()==='')return false;
+  ALIASES[k]=nn.trim();
+  // 乐观更新 UI
+  renderChips();
+  // 持久化：拉全量 -> 改这一条 -> 整体 POST 回去
+  fetch('/api/aliases?token='+encodeURIComponent(TOKEN)).then(r=>r.json()).catch(()=>({}))
+    .then(all=>{all=all||{};all[k]=nn.trim();return fetch('/api/aliases?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(all)}).then(r=>r.json()).then(()=>true);})
+    .then(()=>sysMsg('✅ 已重命名 → '+nn.trim()))
+    .catch(()=>sysMsg('❌ 重命名保存失败'));
+  return false; // 阻止浏览器默认右键菜单
+}
 
 // ═══════════ 连接操作 ═══════════
 function doManualConnect(){

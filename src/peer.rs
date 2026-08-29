@@ -12,14 +12,16 @@ use crate::netprobe::{self};
 use crate::pipe::TransferTask;
 use crate::state::{AppState, InboxEntry, LogEntry, PeerInfo, SseEvent};
 use anyhow::{Context, bail};
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde_json::json;
 use socket2::{SockRef, TcpKeepalive};
 use std::io::SeekFrom;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 /// v2.2: 大文件并行传输参数。
@@ -829,6 +831,61 @@ pub async fn spawn_send_dispatcher(
 }
 
 /// 发送一个文件到目标对端。
+/// 发送主连接双工流：局域网走 TCP 直连（`TcpStream`），跨网回退走 iroh（`join(Recv, Send)`）。
+/// 两种底层都满足 `AsyncRead + AsyncWrite + Unpin`，`send_file` 的帧协议对两者零差别复用。
+enum Duplex {
+    Tcp(TcpStream),
+    Iroh(tokio::io::Join<RecvStream, SendStream>),
+}
+
+impl AsyncRead for Duplex {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Duplex::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            Duplex::Iroh(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Duplex {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Duplex::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            Duplex::Iroh(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Duplex::Tcp(s) => Pin::new(s).poll_flush(cx),
+            Duplex::Iroh(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Duplex::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            Duplex::Iroh(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// v2.2.3：为 Duplex 提供写半关闭 `finish()`，Tcp 与 iroh 统一走 `AsyncWriteExt::shutdown()`。
+/// 该 trait 方法通过 `poll_shutdown`（上面的实现）转发——对 TCP 即写侧 shutdown，
+/// 对 iroh `Join` 委托给内部 `SendStream`，其 `poll_shutdown` 发送 QUIC FIN（等价 finish）。
+impl Duplex {
+    async fn finish(&mut self) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        self.shutdown().await
+    }
+}
+
 pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()> {
     let peer = state
         .resolve_target(&task.to)
@@ -893,19 +950,70 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     use std::str::FromStr;
     if peer.node_id.is_empty() {
         bail!(
-            "对端 {} 暂无 NodeId（等待 mDNS/握手补全），无法经 iroh 发送文件",
+            "对端 {} 暂无 NodeId（等待 mDNS/握手补全），无法发送文件",
             peer.device
         );
     }
     let node_id = iroh::EndpointId::from_str(&peer.node_id)
         .map_err(|e| anyhow::anyhow!("对端 NodeId 解析失败 ({}): {e}", peer.node_id))?;
-    let conn = state
-        .iroh
-        .connect(node_id, crate::iroh_node::ALPN_FILE)
+
+    // §2.3 局域网优先：对端在线且暴露 TCP 端口 → 直连其 tcp_port。
+    // 接收端 `handle_conn` 完整支持文件协议（Hello/ProbeResume/File…），秒达且不经海外 relay。
+    // 仅当 TCP 不可达（跨网/离线）才回退 iroh 加密 P2P 双向流。
+    let use_tcp = peer.online && peer.tcp_port > 0 && !peer.ip.is_unspecified();
+    let (mut stream, conn): (Duplex, Option<iroh::endpoint::Connection>) = if use_tcp {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            TcpStream::connect((peer.ip.clone(), peer.tcp_port)),
+        )
         .await
-        .with_context(|| format!("连接对端失败: {}", peer.device))?;
-    let (send, recv) = conn.open_bi().await.context("iroh open_bi 失败")?;
-    let mut stream = tokio::io::join(recv, send);
+        {
+            Ok(Ok(tcp)) => {
+                tracing::info!(
+                    "[send-file] TCP 直连 {}:{} 成功，走局域网直传",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                (Duplex::Tcp(tcp), None)
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "[send-file] TCP 直连 {}:{} 失败({e})，回退 iroh",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                let c = state
+                    .iroh
+                    .connect(node_id, crate::iroh_node::ALPN_FILE)
+                    .await
+                    .with_context(|| format!("连接对端失败: {}", peer.device))?;
+                let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+                (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "[send-file] TCP 直连 {}:{} 超时，回退 iroh",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                let c = state
+                    .iroh
+                    .connect(node_id, crate::iroh_node::ALPN_FILE)
+                    .await
+                    .with_context(|| format!("连接对端失败: {}", peer.device))?;
+                let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+                (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+            }
+        }
+    } else {
+        let c = state
+            .iroh
+            .connect(node_id, crate::iroh_node::ALPN_FILE)
+            .await
+            .with_context(|| format!("连接对端失败: {}", peer.device))?;
+        let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+        (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+    };
 
     // §2.6 断点续传：连接后先问对端本次传输已收哪些分片，仅补发缺失分片。
     let mut probe = Envelope::control(
@@ -961,7 +1069,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     // v2.2: 大文件并行分片传输（>256MB + 足够分片数）
     // 所有并行流都走 conn.open_bi() 新建，不复用原有 stream。
     // 原有 stream 保留用于 ProbeResume 握手和最终 Ack。
-    let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > PARALLEL_STREAMS;
+    let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > PARALLEL_STREAMS && conn.is_some();
     if use_parallel {
         let bins = split_into_bins(&missing, PARALLEL_STREAMS);
         let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -995,7 +1103,10 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
                 continue;
             }
             let bin = bin.clone();
-            let conn_c = conn.clone();
+            let conn_c = conn
+                .as_ref()
+                .expect("use_parallel 已在 guard 中保证 iroh 主连接存在")
+                .clone();
             let path_c = path.clone();
             let send_msg_id_c = send_msg_id.clone();
             let filename_c = filename.clone();
@@ -1218,26 +1329,63 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
         peer.device,
         &peer.node_id[..peer.node_id.len().min(8)]
     );
-    // 8s 超时：对端离线/不可达时 connect 可能长时间挂起；超时即失败，
-    // 上层返回 BAD_GATEWAY，UI 显示「未送达」，绝不谎报成功。
-    let conn = match tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
-    )
-    .await
-    {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
-            tracing::error!("[send] iroh 连接对端失败 {}: {e}", peer.device);
-            bail!("iroh 连接对端失败: {}", peer.device);
+    // v2.2.3 消息加速：局域网优先走 TCP 直连（同网秒达，不经 iroh 海外 relay）；
+    //   仅当 TCP 不可达（跨网/离线）才回退 iroh 加密 P2P。与 send_file 的 use_tcp 对称。
+    let use_tcp = peer.online && peer.tcp_port > 0 && !peer.ip.is_unspecified();
+    // 统一读写流：同网 TCP 直连秒达；跨网走 iroh
+    let (mut stream, conn): (Duplex, Option<iroh::endpoint::Connection>) = if use_tcp {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::TcpStream::connect((peer.ip.clone(), peer.tcp_port)),
+        )
+        .await
+        {
+            Ok(Ok(tcp)) => {
+                tracing::info!(
+                    "[send] TCP 直连 {}:{} 成功，走局域网直传（免海外 relay）",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                (Duplex::Tcp(tcp), None)
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("[send] TCP 直连 {}:{} 失败({e})，回退 iroh", peer.ip, peer.tcp_port);
+                let c = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+                .map_err(|_e| anyhow::anyhow!("iroh 连接失败: {}", peer.device))?;
+                let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+                (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+            }
+            Err(_) => {
+                tracing::warn!("[send] TCP 直连 {}:{} 超时，回退 iroh", peer.ip, peer.tcp_port);
+                let c = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+                .map_err(|_e| anyhow::anyhow!("iroh 连接失败: {}", peer.device))?;
+                let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+                (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+            }
         }
-        Err(_) => {
-            tracing::error!("[send] iroh 连接对端超时(8s) {}：对端可能离线", peer.device);
-            bail!("iroh 连接对端超时(8s): {}（对端可能离线）", peer.device);
-        }
+    } else {
+        // 跨网：对端未暴露 TCP / 离线 → 直接走 iroh 加密 P2P
+        let c = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+        .map_err(|_e| anyhow::anyhow!("iroh 连接失败: {}", peer.device))?;
+        let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+        (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
     };
-    tracing::info!("[send] iroh 连接建立 {}，耗时 {:?}", peer.device, t0.elapsed());
-    let (mut send, mut recv) = conn.open_bi().await.context("iroh open_bi 失败")?;
+    tracing::info!("[send] 通道建立 {}，耗时 {:?}", peer.device, t0.elapsed());
 
     let mut env = Envelope::control(
         MsgType::Message,
@@ -1246,13 +1394,14 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
         &state.token_hash,
     );
     env.text = Some(text.to_string());
-    write_frame(&mut send, &env, &[]).await?;
-    send.finish().context("iroh send.finish 失败")?;
+    write_frame(&mut stream, &env, &[]).await?;
+    stream.finish().await.ok();
 
     // 读取对端 Ack（确认送达），同样 8s 超时，避免收不到 Ack 时空挂。
     // v2.1：校验 Ack 的 from 与目标一致——身份克隆场景下 Ack 可能环回自错误设备
     //（历史 bug：两台 Mac 撞 node_id 消息全环回），必须暴露而非谎报「已送达」。
-    match tokio::time::timeout(std::time::Duration::from_secs(8), read_frame(&mut recv)).await {
+    // v2.2.3：改为从统一读写流 stream 读取（TCP 直连 / iroh 双通道已封进 Duplex）。
+    match tokio::time::timeout(std::time::Duration::from_secs(8), read_frame(&mut stream)).await {
         Ok(Ok((ack, _))) => {
             if !ack.from.is_empty() && ack.from != peer.device {
                 tracing::error!(
@@ -1278,8 +1427,10 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
     }
     // 官方 QUIC 最佳实践（iroh using-quic 指南）：单交互模式下发送方收到响应后
     // 必须显式关闭连接，否则接收方 QUIC 层会卡约 30s 才发现连接关闭，造成「假连接」、
-    // 连接资源滞留。close 为优雅关闭（error_code=0）。
-    conn.close(0u32.into(), b"arlink-msg-done");
+    // 连接资源滞留。close 为优雅关闭（error_code=0）。仅在 iroh 连接存在时关闭。
+    if let Some(c) = conn {
+        c.close(0u32.into(), b"arlink-msg-done");
+    }
     tracing::info!(
         "[send] ✅ 消息已送达对端 {}，总耗时 {:?}",
         peer.device,
@@ -1290,6 +1441,7 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
 
 /// v2.2: 发送群聊广播消息（MsgType::GroupMessage）到指定对端。
 /// 与 send_message 语义一致，仅帧类型不同。
+/// v2.2.3：同样改为局域网 TCP 直连优先（同网秒达），失败回退 iroh 加密 P2P。
 pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> Result<()> {
     use std::str::FromStr;
     let peer = state.resolve_target(to).await.context("无可用对端")?;
@@ -1299,14 +1451,70 @@ pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> 
     let node_id = iroh::EndpointId::from_str(&peer.node_id)
         .map_err(|e| anyhow::anyhow!("对端 NodeId 解析失败 ({}): {e}", peer.node_id))?;
 
-    let conn = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
-    .map_err(|e| anyhow::anyhow!("iroh 连接失败: {e}"))?;
-    let (mut send, mut recv) = conn.open_bi().await.context("iroh open_bi 失败")?;
+    let t0 = std::time::Instant::now();
+    // v2.2.3 群聊加速与 send_message 对称：局域网优先 TCP 直连，失败回退 iroh。
+    let use_tcp = peer.online && peer.tcp_port > 0 && !peer.ip.is_unspecified();
+    let (mut stream, conn): (Duplex, Option<iroh::endpoint::Connection>) = if use_tcp {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::TcpStream::connect((peer.ip.clone(), peer.tcp_port)),
+        )
+        .await
+        {
+            Ok(Ok(tcp)) => {
+                tracing::info!(
+                    "[send-group] TCP 直连 {}:{} 成功，走局域网直传",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                (Duplex::Tcp(tcp), None)
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "[send-group] TCP 直连 {}:{} 失败({e})，回退 iroh",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                let c = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+                .map_err(|e| anyhow::anyhow!("iroh 连接失败: {e}"))?;
+                let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+                (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "[send-group] TCP 直连 {}:{} 超时，回退 iroh",
+                    peer.ip,
+                    peer.tcp_port
+                );
+                let c = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+                .map_err(|e| anyhow::anyhow!("iroh 连接失败: {e}"))?;
+                let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+                (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+            }
+        }
+    } else {
+        // 跨网：对端未暴露 TCP / 离线 → 直接走 iroh 加密 P2P
+        let c = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("iroh 连接超时(8s): {}", peer.device))?
+        .map_err(|e| anyhow::anyhow!("iroh 连接失败: {e}"))?;
+        let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
+        (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
+    };
+    tracing::info!("[send-group] 通道建立 {}，耗时 {:?}", peer.device, t0.elapsed());
 
     let mut env = Envelope::control(
         MsgType::GroupMessage,
@@ -1315,11 +1523,11 @@ pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> 
         &state.token_hash,
     );
     env.text = Some(text.to_string());
-    write_frame(&mut send, &env, &[]).await?;
-    send.finish().context("iroh send.finish 失败")?;
+    write_frame(&mut stream, &env, &[]).await?;
+    stream.finish().await.ok();
 
     // 读 Ack
-    match tokio::time::timeout(std::time::Duration::from_secs(8), read_frame(&mut recv)).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(8), read_frame(&mut stream)).await {
         Ok(Ok((ack, _))) => {
             if !ack.from.is_empty() && ack.from != peer.device {
                 bail!("群聊 Ack 来自异常设备 {}（可能身份重复）", ack.from);
@@ -1328,7 +1536,9 @@ pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> 
         Ok(Err(e)) => bail!("对端未回 Ack: {e}"),
         Err(_) => bail!("读取群聊 Ack 超时(8s)"),
     }
-    conn.close(0u32.into(), b"arlink-msg-done");
+    if let Some(c) = conn {
+        c.close(0u32.into(), b"arlink-msg-done");
+    }
     Ok(())
 }
 
