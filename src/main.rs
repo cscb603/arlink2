@@ -58,20 +58,21 @@ impl PidLock {
         #[cfg(unix)]
         {
             if let Ok(s) = std::fs::read_to_string(&path)
-                && let Ok(pid) = s.trim().parse::<u32>() {
-                    let alive = std::process::Command::new("kill")
-                        .arg("-0")
-                        .arg(pid.to_string())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    if alive {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::AlreadyExists,
-                            format!("PID {pid} 仍在运行，请先关闭旧实例"),
-                        ));
-                    }
+                && let Ok(pid) = s.trim().parse::<u32>()
+            {
+                let alive = std::process::Command::new("kill")
+                    .arg("-0")
+                    .arg(pid.to_string())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if alive {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("PID {pid} 仍在运行，请先关闭旧实例"),
+                    ));
                 }
+            }
         }
         std::fs::write(&path, format!("{}\n", std::process::id()))?;
         Ok(Self { path })
@@ -204,7 +205,6 @@ fn find_free_port(start: u16) -> u16 {
 
 // 端口冲突由 PidLock 单实例锁统一处理（见 main()），此处不再重复探测。
 
-
 /// UI 呈现模式。
 #[cfg(feature = "webui")]
 enum UiMode {
@@ -289,7 +289,10 @@ fn main() -> error::Result<()> {
                 let tcp_port = find_free_port(args.tcp_port.max(8120));
                 args.api_port = api_port;
                 args.tcp_port = tcp_port;
-                let token = args.token.clone().unwrap_or_else(|| DEFAULT_TOKEN.to_string());
+                let token = args
+                    .token
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_TOKEN.to_string());
                 // 后台线程跑 bootstrap + 全部服务
                 let args_clone = args.clone();
                 std::thread::spawn(move || {
@@ -297,7 +300,10 @@ fn main() -> error::Result<()> {
                     rt.block_on(async {
                         let (state, _, _) = match bootstrap(&args_clone).await {
                             Ok(s) => s,
-                            Err(e) => { tracing::error!("bootstrap 失败: {e}"); return; }
+                            Err(e) => {
+                                tracing::error!("bootstrap 失败: {e}");
+                                return;
+                            }
                         };
                         start_services(&state, &args_clone).await;
                         shutdown_and_drain(&state).await;
@@ -690,8 +696,19 @@ fn install_edit_menu() {
 #[cfg(not(all(target_os = "macos", feature = "webui")))]
 fn install_edit_menu() {}
 
-fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_id_str: &str) -> error::Result<()> {
-    use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoop, EventLoopBuilder}, window::WindowBuilder};
+fn run_window_show(
+    code: &str,
+    api_port: u16,
+    token: &str,
+    _tcp_port: u16,
+    node_id_str: &str,
+) -> error::Result<()> {
+    use tao::{
+        dpi::LogicalSize,
+        event::{Event, WindowEvent},
+        event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
+        window::WindowBuilder,
+    };
     use wry::WebViewBuilder;
 
     /// 原生拖放 → 事件循环用户事件（v2.1 P0：拖文件夹/大文件拿真实路径，
@@ -712,7 +729,8 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
         .replace("__NODE_ID__", node_id_str);
     let event_loop: EventLoop<UserEvent> = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let window = WindowBuilder::new().with_title("ARLink · 星TAP")
+    let window = WindowBuilder::new()
+        .with_title("ARLink · 星TAP")
         .with_inner_size(LogicalSize::new(760.0, 880.0))
         .with_min_inner_size(LogicalSize::new(420.0, 520.0))
         // Windows 任务栏图标需显式设置窗口图标（文件/文件夹图标由 winresource 烤进 exe，
@@ -720,8 +738,13 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
         .with_window_icon(load_window_icon())
         .build(&event_loop)?;
     if let Some(m) = window.current_monitor() {
-        let s=m.size();let o=m.position();let w=window.outer_size();
-        window.set_outer_position(tao::dpi::PhysicalPosition::new(o.x+((s.width as i32)-(w.width as i32)).max(0)/2,o.y+((s.height as i32)-(w.height as i32)).max(0)/2));
+        let s = m.size();
+        let o = m.position();
+        let w = window.outer_size();
+        window.set_outer_position(tao::dpi::PhysicalPosition::new(
+            o.x + ((s.width as i32) - (w.width as i32)).max(0) / 2,
+            o.y + ((s.height as i32) - (w.height as i32)).max(0) / 2,
+        ));
     }
     window.set_visible(true);
     let wv_builder = WebViewBuilder::new()
@@ -746,9 +769,15 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
     let wv_builder = wv_builder.with_drag_drop_handler(move |e| {
         use wry::DragDropEvent as D;
         match e {
-            D::Enter { .. } => { let _ = proxy.send_event(UserEvent::DragEnter); }
-            D::Leave => { let _ = proxy.send_event(UserEvent::DragLeave); }
-            D::Drop { paths, .. } => { let _ = proxy.send_event(UserEvent::Drop(paths)); }
+            D::Enter { .. } => {
+                let _ = proxy.send_event(UserEvent::DragEnter);
+            }
+            D::Leave => {
+                let _ = proxy.send_event(UserEvent::DragLeave);
+            }
+            D::Drop { paths, .. } => {
+                let _ = proxy.send_event(UserEvent::Drop(paths));
+            }
             _ => {}
         }
         // macOS/Linux：消费事件走原生路径，拿到真实文件系统路径，由前端结合
@@ -781,7 +810,6 @@ fn run_window_show(code: &str, api_port: u16, token: &str, _tcp_port: u16, node_
 }
 
 // 窗口改为 `with_html` 即时加载 + 加载页 no-cors 探测跳转，不再阻塞等待服务器就绪。
-
 
 /// 等待 Ctrl+C / SIGTERM，触发全局取消令牌。
 async fn wait_for_shutdown(state: &Arc<AppState>) {
@@ -954,7 +982,9 @@ fn run_ai_cli(args: Vec<String>) {
                 let (t, msg) = match (target, text) {
                     (Some(t), Some(m)) => (t, m),
                     _ => {
-                        return Err("用法: arlink2 ai send --target <key> --text <消息>".to_string());
+                        return Err(
+                            "用法: arlink2 ai send --target <key> --text <消息>".to_string()
+                        );
                     }
                 };
                 let b = serde_json::json!({"target": t, "text": msg});
@@ -991,7 +1021,10 @@ fn run_ai_cli(args: Vec<String>) {
                 } else {
                     println!(
                         "收件箱: {} 条新消息, cursor: {}",
-                        j["data"]["messages"].as_array().map(|a| a.len()).unwrap_or(0),
+                        j["data"]["messages"]
+                            .as_array()
+                            .map(|a| a.len())
+                            .unwrap_or(0),
                         j["data"]["latest_cursor"]
                     );
                 }
@@ -1042,40 +1075,84 @@ fn run_ai_cli(args: Vec<String>) {
                 let kind = body_args.first().map(|s| s.as_str()).unwrap_or("");
                 match kind {
                     "recv" => {
-                        let since = body_args.iter().position(|a| a == "--since").and_then(|i| body_args.get(i + 1)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                        let since = body_args
+                            .iter()
+                            .position(|a| a == "--since")
+                            .and_then(|i| body_args.get(i + 1))
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .unwrap_or(0);
                         let b = serde_json::json!({"since": since});
-                        let resp = ureq::post(&format!("{base}/agent_recv")).send_json(&b).map_err(|e| format!("请求失败: {e}"))?;
-                        let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
-                        if j["status"] == "error" { return Err(j["error"].as_str().unwrap_or("未知错误").to_string()); }
-                        if json_flag { println!("{}", serde_json::to_string_pretty(&j).unwrap()); }
-                        else {
-                            let msgs = j["data"]["messages"].as_array().cloned().unwrap_or_default();
-                            for m in &msgs { println!("[{}] {}: {}", m["cursor"], m["from_device"], m["body"]); }
-                            println!("--- 共 {} 条, latest_cursor: {}", msgs.len(), j["data"]["latest_cursor"]);
+                        let resp = ureq::post(&format!("{base}/agent_recv"))
+                            .send_json(&b)
+                            .map_err(|e| format!("请求失败: {e}"))?;
+                        let j: serde_json::Value =
+                            resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                        if j["status"] == "error" {
+                            return Err(j["error"].as_str().unwrap_or("未知错误").to_string());
+                        }
+                        if json_flag {
+                            println!("{}", serde_json::to_string_pretty(&j).unwrap());
+                        } else {
+                            let msgs = j["data"]["messages"]
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default();
+                            for m in &msgs {
+                                println!("[{}] {}: {}", m["cursor"], m["from_device"], m["body"]);
+                            }
+                            println!(
+                                "--- 共 {} 条, latest_cursor: {}",
+                                msgs.len(),
+                                j["data"]["latest_cursor"]
+                            );
                         }
                     }
                     "ack" => {
-                        let id = body_args.iter().position(|a| a == "--id").and_then(|i| body_args.get(i + 1));
+                        let id = body_args
+                            .iter()
+                            .position(|a| a == "--id")
+                            .and_then(|i| body_args.get(i + 1));
                         match id {
                             Some(i) => {
                                 let b = serde_json::json!({"msg_id": i});
-                                let resp = ureq::post(&format!("{base}/agent_ack")).send_json(&b).map_err(|e| format!("请求失败: {e}"))?;
-                                let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
-                                if j["status"] == "error" { return Err(j["error"].as_str().unwrap_or("未知错误").to_string()); }
+                                let resp = ureq::post(&format!("{base}/agent_ack"))
+                                    .send_json(&b)
+                                    .map_err(|e| format!("请求失败: {e}"))?;
+                                let j: serde_json::Value =
+                                    resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                                if j["status"] == "error" {
+                                    return Err(j["error"]
+                                        .as_str()
+                                        .unwrap_or("未知错误")
+                                        .to_string());
+                                }
                                 println!("已标记已读: {}", i);
                             }
-                            None => return Err("用法: arlink2 ai agent ack --id <msg_id>".to_string()),
+                            None => {
+                                return Err("用法: arlink2 ai agent ack --id <msg_id>".to_string());
+                            }
                         }
                     }
                     "log" => {
-                        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| String::new());
+                        let home = std::env::var("HOME")
+                            .or_else(|_| std::env::var("USERPROFILE"))
+                            .unwrap_or_else(|_| String::new());
                         let path = std::path::Path::new(&home).join(".arlink/agent-log.jsonl");
                         match std::fs::read_to_string(&path) {
-                            Ok(s) => { for line in s.lines().rev().take(20) { println!("{line}"); } }
+                            Ok(s) => {
+                                for line in s.lines().rev().take(20) {
+                                    println!("{line}");
+                                }
+                            }
                             _ => println!("(无 agent 日志)"),
                         }
                     }
-                    _ => return Err("用法: arlink2 ai agent <recv|ack|log> [--since N] [--id <msg_id>]".to_string()),
+                    _ => {
+                        return Err(
+                            "用法: arlink2 ai agent <recv|ack|log> [--since N] [--id <msg_id>]"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             _ => {

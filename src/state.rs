@@ -7,12 +7,12 @@ use crate::path_util::ArDirs;
 use crate::pipe::Pipes;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{RwLock, broadcast};
 use tokio_util::sync::CancellationToken;
-use std::io::Write;
 
 /// SSE 广播通道容量（§2.9）。
 pub const SSE_CAPACITY: usize = 256;
@@ -182,7 +182,10 @@ pub struct AppState {
 /// 单独抽出便于单测，避免依赖完整 `AppState`（含 iroh 端点等重型字段）。
 /// 与收件箱 `query_inbox` 同构：`cursor` 从 1 起（`push` 用 `fetch_add(1)+1`），
 /// 因此 `since=0` 必返回全部（含首条 cursor=1），修复 off-by-one 类缺陷。
-pub fn filter_agent_log_since(log: &std::collections::VecDeque<LogEntry>, since: u64) -> Vec<LogEntry> {
+pub fn filter_agent_log_since(
+    log: &std::collections::VecDeque<LogEntry>,
+    since: u64,
+) -> Vec<LogEntry> {
     log.iter().filter(|e| e.cursor > since).cloned().collect()
 }
 
@@ -231,7 +234,10 @@ impl AppState {
         drop(log);
         // 落盘：append 到 ~/.arlink/agent-log.jsonl（原子写，逐行 JSON）
         let path = self.dirs.root.join("agent-log.jsonl");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
             && let Ok(json) = serde_json::to_string(&entry)
         {
             let _ = writeln!(f, "{}", json);

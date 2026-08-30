@@ -2,7 +2,7 @@
 # 独立 crate（不并入 rust_master_workspace，不碰 v1.x 源）；以 path 依赖复用 core_lib 的 path feature
 [package]
 name = "arlink2"
-version = "2.2.3"
+version = "2.2.6"
 edition = "2024"
 description = "iroh 加密 P2P 中继：Win/Mac 跨网 HTTP API 互通文件/消息/快照（v1.x 功能全保留）"
 

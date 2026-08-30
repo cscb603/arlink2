@@ -349,7 +349,10 @@ pub(crate) async fn recv_file_iroh(
             Some(m) => m,
             None => crate::resume::ResumeMeta {
                 msg_id: first.msg_id.clone(),
-                filename: first.filename.clone().unwrap_or_else(|| "unnamed".to_string()),
+                filename: first
+                    .filename
+                    .clone()
+                    .unwrap_or_else(|| "unnamed".to_string()),
                 size: first.size,
                 total_chunks: first.total_chunks.max(1),
                 blake3: blake3.clone(),
@@ -365,7 +368,8 @@ pub(crate) async fn recv_file_iroh(
         } else {
             meta.missing()
         };
-        let mut reply = Envelope::control(MsgType::Need, &state.device, &first.from, &state.token_hash);
+        let mut reply =
+            Envelope::control(MsgType::Need, &state.device, &first.from, &state.token_hash);
         reply.msg_id = meta.msg_id.clone();
         reply.blake3 = Some(blake3);
         reply.missing = Some(missing.clone());
@@ -374,8 +378,12 @@ pub(crate) async fn recv_file_iroh(
             return finish_recv(state, stream0, &tmp_dir, &meta).await;
         }
         let (env, payload) = read_frame(stream0).await?;
-        if env.token_hash != state.token_hash { bail!("分片 Token 不匹配"); }
-        if env.kind != MsgType::File || env.msg_id != meta.msg_id { bail!("续传意外帧，期望文件分片"); }
+        if env.token_hash != state.token_hash {
+            bail!("分片 Token 不匹配");
+        }
+        if env.kind != MsgType::File || env.msg_id != meta.msg_id {
+            bail!("续传意外帧，期望文件分片");
+        }
         let total = meta.total_chunks;
         (tmp_dir, meta, total, env, payload)
     } else {
@@ -383,7 +391,10 @@ pub(crate) async fn recv_file_iroh(
         let total = first.total_chunks.max(1);
         let tmp_dir = state.dirs.tmp_for(&msg_id);
         tokio::fs::create_dir_all(&tmp_dir).await?;
-        let filename = first.filename.clone().unwrap_or_else(|| "unnamed".to_string());
+        let filename = first
+            .filename
+            .clone()
+            .unwrap_or_else(|| "unnamed".to_string());
         let expected_hash = first.blake3.clone().unwrap_or_default();
         let meta = match crate::resume::load_meta(&tmp_dir) {
             Some(m) => m,
@@ -403,7 +414,13 @@ pub(crate) async fn recv_file_iroh(
 
     // 首个分片
     recv_one(&tmp_dir, &mut meta, &first_env, &first_pl).await?;
-    emit_progress(state, &meta.msg_id, meta.received_chunks.len() as u32, total, first_env.size);
+    emit_progress(
+        state,
+        &meta.msg_id,
+        meta.received_chunks.len() as u32,
+        total,
+        first_env.size,
+    );
 
     // ⚠️ 首帧即收齐 → 必须立刻收尾，绝不能进下面的 select! 等下一帧。
     //
@@ -601,24 +618,25 @@ async fn finalize_into_inbox(
         let dest = state.dirs.unique_inbox_dir(&dir_display);
         let tar_file = final_path.clone();
         let staging_c = staging.clone();
-        let unpacked = tokio::task::spawn_blocking(move || -> anyhow::Result<std::path::PathBuf> {
-            let f = std::fs::File::open(&tar_file)?;
-            let mut ar = tar::Archive::new(std::io::BufReader::new(f));
-            ar.set_preserve_permissions(false); // 跨平台不保留权限位，Win/Mac 一致
-            ar.unpack(&staging_c)?;
-            // 正常情况归档内只有一个顶层目录（append_dir_all(&dir_name, ..)）
-            let mut top: Option<std::path::PathBuf> = None;
-            let mut count = 0usize;
-            for e in std::fs::read_dir(&staging_c)? {
-                top = Some(e?.path());
-                count += 1;
-            }
-            match (count, top) {
-                (1, Some(p)) if p.is_dir() => Ok(p),
-                _ => Ok(staging_c.clone()), // 兜底：多顶层项时整个 staging 即内容
-            }
-        })
-        .await;
+        let unpacked =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<std::path::PathBuf> {
+                let f = std::fs::File::open(&tar_file)?;
+                let mut ar = tar::Archive::new(std::io::BufReader::new(f));
+                ar.set_preserve_permissions(false); // 跨平台不保留权限位，Win/Mac 一致
+                ar.unpack(&staging_c)?;
+                // 正常情况归档内只有一个顶层目录（append_dir_all(&dir_name, ..)）
+                let mut top: Option<std::path::PathBuf> = None;
+                let mut count = 0usize;
+                for e in std::fs::read_dir(&staging_c)? {
+                    top = Some(e?.path());
+                    count += 1;
+                }
+                match (count, top) {
+                    (1, Some(p)) if p.is_dir() => Ok(p),
+                    _ => Ok(staging_c.clone()), // 兜底：多顶层项时整个 staging 即内容
+                }
+            })
+            .await;
         let _ = tokio::fs::remove_file(&final_path).await; // 中间 tar 用完即删
         // JoinError 拍平成 anyhow::Error，统一走失败分支
         let unpacked = unpacked
@@ -862,13 +880,19 @@ impl AsyncWrite for Duplex {
             Duplex::Iroh(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Duplex::Tcp(s) => Pin::new(s).poll_flush(cx),
             Duplex::Iroh(s) => Pin::new(s).poll_flush(cx),
         }
     }
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Duplex::Tcp(s) => Pin::new(s).poll_shutdown(cx),
             Duplex::Iroh(s) => Pin::new(s).poll_shutdown(cx),
@@ -964,7 +988,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     let (mut stream, conn): (Duplex, Option<iroh::endpoint::Connection>) = if use_tcp {
         match tokio::time::timeout(
             Duration::from_secs(3),
-            TcpStream::connect((peer.ip.clone(), peer.tcp_port)),
+            TcpStream::connect((peer.ip, peer.tcp_port)),
         )
         .await
         {
@@ -1069,7 +1093,8 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     // v2.2: 大文件并行分片传输（>256MB + 足够分片数）
     // 所有并行流都走 conn.open_bi() 新建，不复用原有 stream。
     // 原有 stream 保留用于 ProbeResume 握手和最终 Ack。
-    let use_parallel = size > PARALLEL_MIN_SIZE && missing.len() > PARALLEL_STREAMS && conn.is_some();
+    let use_parallel =
+        size > PARALLEL_MIN_SIZE && missing.len() > PARALLEL_STREAMS && conn.is_some();
     if use_parallel {
         let bins = split_into_bins(&missing, PARALLEL_STREAMS);
         let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1119,10 +1144,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
             let done_env_c = done_env.clone();
 
             handles.push(tokio::spawn(async move {
-                let (s, r) = conn_c
-                    .open_bi()
-                    .await
-                    .context("并行流 open_bi 失败")?;
+                let (s, r) = conn_c.open_bi().await.context("并行流 open_bi 失败")?;
                 let mut duplex = tokio::io::join(r, s);
                 let mut file = tokio::fs::File::open(&path_c)
                     .await
@@ -1175,7 +1197,8 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
 
         // 等待所有并行流完成
         for h in handles {
-            h.await.map_err(|e| anyhow::anyhow!("并行流任务失败: {e}"))??;
+            h.await
+                .map_err(|e| anyhow::anyhow!("并行流任务失败: {e}"))??;
         }
         sent_bytes = sent.load(std::sync::atomic::Ordering::Relaxed);
         // 读最终 Ack（仍用原有 stream）
@@ -1336,7 +1359,7 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
     let (mut stream, conn): (Duplex, Option<iroh::endpoint::Connection>) = if use_tcp {
         match tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            tokio::net::TcpStream::connect((peer.ip.clone(), peer.tcp_port)),
+            tokio::net::TcpStream::connect((peer.ip, peer.tcp_port)),
         )
         .await
         {
@@ -1349,7 +1372,11 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
                 (Duplex::Tcp(tcp), None)
             }
             Ok(Err(e)) => {
-                tracing::warn!("[send] TCP 直连 {}:{} 失败({e})，回退 iroh", peer.ip, peer.tcp_port);
+                tracing::warn!(
+                    "[send] TCP 直连 {}:{} 失败({e})，回退 iroh",
+                    peer.ip,
+                    peer.tcp_port
+                );
                 let c = tokio::time::timeout(
                     std::time::Duration::from_secs(8),
                     state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
@@ -1361,7 +1388,11 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
                 (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
             }
             Err(_) => {
-                tracing::warn!("[send] TCP 直连 {}:{} 超时，回退 iroh", peer.ip, peer.tcp_port);
+                tracing::warn!(
+                    "[send] TCP 直连 {}:{} 超时，回退 iroh",
+                    peer.ip,
+                    peer.tcp_port
+                );
                 let c = tokio::time::timeout(
                     std::time::Duration::from_secs(8),
                     state.iroh.connect(node_id, crate::iroh_node::ALPN_MSG),
@@ -1421,7 +1452,10 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
             bail!("对端未确认收到消息: {}", peer.device);
         }
         Err(_) => {
-            tracing::error!("[send] 读取对端 Ack 超时(8s) {}：消息可能未送达", peer.device);
+            tracing::error!(
+                "[send] 读取对端 Ack 超时(8s) {}：消息可能未送达",
+                peer.device
+            );
             bail!("读取对端确认超时(8s): {}（消息可能未送达）", peer.device);
         }
     }
@@ -1457,7 +1491,7 @@ pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> 
     let (mut stream, conn): (Duplex, Option<iroh::endpoint::Connection>) = if use_tcp {
         match tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            tokio::net::TcpStream::connect((peer.ip.clone(), peer.tcp_port)),
+            tokio::net::TcpStream::connect((peer.ip, peer.tcp_port)),
         )
         .await
         {
@@ -1514,7 +1548,11 @@ pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> 
         let (send, recv) = c.open_bi().await.context("iroh open_bi 失败")?;
         (Duplex::Iroh(tokio::io::join(recv, send)), Some(c))
     };
-    tracing::info!("[send-group] 通道建立 {}，耗时 {:?}", peer.device, t0.elapsed());
+    tracing::info!(
+        "[send-group] 通道建立 {}，耗时 {:?}",
+        peer.device,
+        t0.elapsed()
+    );
 
     let mut env = Envelope::control(
         MsgType::GroupMessage,

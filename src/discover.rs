@@ -200,9 +200,11 @@ async fn handle_resolved(state: &Arc<AppState>, info: &ServiceInfo, my_instance:
     {
         let peers = state.peers.read().await;
         if let Some(existing) = peers.get(&peer.key())
-            && peer.pairing_code.is_empty() && !existing.pairing_code.is_empty() {
-                peer.pairing_code = existing.pairing_code.clone();
-            }
+            && peer.pairing_code.is_empty()
+            && !existing.pairing_code.is_empty()
+        {
+            peer.pairing_code = existing.pairing_code.clone();
+        }
     }
     let key = peer.key();
     let is_new = {
@@ -384,14 +386,41 @@ pub async fn manual_connect(
         online: true,
         last_seen: chrono::Utc::now().timestamp(),
     };
-    state.peers.write().await.insert(info.key(), info.clone());
-    state.emit(SseEvent::new(
-        "peer",
-        json!({"device": info.device, "online": true, "hostname": info.hostname, "ip": ip.to_string()}),
-    ));
-    tracing::info!("手动连接对端成功: {} ({})", info.device, addr);
-    // 连上后持久化已知设备列表
-    save_known_peers(state).await;
+    // v2.2.4 优化：只在状态真正变化时才广播 SSE + 落盘。
+    // `auto_reconnect` 每 15 秒会对**已在线**对端再调一次本函数做存活检测；
+    // 若无脑广播 + 写盘，就会周期性刷前端 UI（SSE "peer" 事件触发界面重绘）
+    // 并产生无谓磁盘 IO，设备越多越明显。
+    let changed = {
+        let mut lock = state.peers.write().await;
+        let key = info.key();
+        let changed = match lock.get(&key) {
+            Some(old) => {
+                !(old.online
+                    && old.ip == info.ip
+                    && old.tcp_port == info.tcp_port
+                    && old.api_port == info.api_port
+                    && old.node_id == info.node_id)
+            }
+            None => true,
+        };
+        lock.insert(key, info.clone());
+        changed
+    };
+    if changed {
+        state.emit(SseEvent::new(
+            "peer",
+            json!({"device": info.device, "online": true, "hostname": info.hostname, "ip": ip.to_string()}),
+        ));
+        // 连上后持久化已知设备列表
+        save_known_peers(state).await;
+        tracing::info!("手动连接对端成功: {} ({})", info.device, addr);
+    } else {
+        tracing::debug!(
+            "存活检测通过（状态未变，跳过广播/落盘）: {} ({})",
+            info.device,
+            addr
+        );
+    }
     Ok(info)
 }
 
@@ -597,9 +626,15 @@ pub async fn pex_list(state: &Arc<AppState>, exclude_node_id: &str) -> serde_jso
     let peers = state.peers.read().await;
     let list: Vec<serde_json::Value> = peers
         .values()
+        // v2.2.5：只传播**验证过**的设备（`last_seen > 0`，即真正握手成功过的）。
+        // 旧实现会把 PEX 学到的离线占位（last_seen=0、从没连通过）原样再广播出去，
+        // 导致垃圾节点在设备间指数扩散——实测 Mac 从 Win 一次学到 37 个，
+        // 然后每个 15 秒周期对它们全量发起 iroh 中继握手，
+        // 在第三方设备上刷出大量 `authentication failed` / `timed out`。
         .filter(|p| {
             !p.node_id.is_empty()
                 && p.token_ok
+                && p.last_seen > 0
                 && p.node_id != exclude_node_id
                 && p.node_id != state.iroh.node_id()
         })
@@ -618,14 +653,26 @@ pub async fn pex_list(state: &Arc<AppState>, exclude_node_id: &str) -> serde_jso
 /// 返回新学到的设备数。真实性由后续 iroh 握手保证（Ack 校验 token_hash），
 /// 这里只登记线索，不直接标在线。
 pub async fn learn_pex(state: &Arc<AppState>, extra: &Option<serde_json::Value>) -> usize {
-    let Some(list) = extra.as_ref().and_then(|e| e.get("pex")).and_then(|v| v.as_array()) else {
+    let Some(list) = extra
+        .as_ref()
+        .and_then(|e| e.get("pex"))
+        .and_then(|v| v.as_array())
+    else {
         return 0;
     };
+    // v2.2.5 防护：限制单次学习条数与总表规模。
+    // 对端可能捎带大量历史/无效节点（实测一次 37 条），若无节制地登记，
+    // 每 15 秒的重连周期都会对它们全量发起 iroh 中继握手，白白消耗资源。
+    const MAX_LEARN_PER_BATCH: usize = 8;
+    const MAX_PEERS_TOTAL: usize = 32;
     let my_id = state.iroh.node_id().to_string();
     let mut learned = 0usize;
     {
         let mut peers = state.peers.write().await;
         for item in list {
+            if learned >= MAX_LEARN_PER_BATCH || peers.len() >= MAX_PEERS_TOTAL {
+                break;
+            }
             let nid = item.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
             if nid.len() != 64 || nid == my_id {
                 continue;
@@ -633,7 +680,11 @@ pub async fn learn_pex(state: &Arc<AppState>, extra: &Option<serde_json::Value>)
             if peers.values().any(|p| p.node_id == nid) {
                 continue; // 已认识
             }
-            let device = item.get("device").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let device = item
+                .get("device")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let pairing_code = item
                 .get("pairing_code")
                 .and_then(|v| v.as_str())
@@ -788,7 +839,11 @@ pub async fn connect_by_pair_code(state: &Arc<AppState>, code: &str) -> Result<P
             online: false,
             last_seen: 0,
         };
-        state.peers.write().await.insert(kp.node_id.clone(), peer.clone());
+        state
+            .peers
+            .write()
+            .await
+            .insert(kp.node_id.clone(), peer.clone());
         peer
     };
 
@@ -837,7 +892,9 @@ pub async fn iroh_handshake(state: &Arc<AppState>, node_id_str: &str) -> Result<
             return Err(anyhow::anyhow!("iroh 握手连接失败: {node_id_str}: {e}"));
         }
         Err(_) => {
-            tracing::warn!("[handshake] iroh 连接超时(8s) {node_id_str}：对端可能离线/不可达（不标记在线）");
+            tracing::warn!(
+                "[handshake] iroh 连接超时(8s) {node_id_str}：对端可能离线/不可达（不标记在线）"
+            );
             return Err(anyhow::anyhow!(
                 "iroh 握手连接超时(8s): {node_id_str}（对端可能离线）"
             ));
@@ -877,12 +934,19 @@ pub async fn iroh_handshake(state: &Arc<AppState>, node_id_str: &str) -> Result<
 /// 自动重连 + 存活检测后台任务：每 15s 遍历所有「记住的」对端。
 ///
 /// 双职责（修复「虚假连接」根因）：
-///   1) 离线对端 → 尝试 iroh/TCP 重连（原行为）。
-///   2) **在线对端 → 同样发起 iroh 握手做存活检测**；若握手失败（对端已掉线/
-///      重启/换网），立即 `mark_peer_offline` 置离线并推 SSE，UI 不再显示假在线。
+///   1) 离线对端 → 尝试重连（原行为）。
+///   2) 在线对端 → 做存活检测；若探测失败（对端已掉线/重启/换网），
+///      `mark_peer_offline` 置离线并推 SSE，UI 不再显示假在线。
 ///
-/// 旧实现只处理 `!online` 对端，导致在线状态只能靠握手单向置 true、永不回 false，
-/// 对端离线后界面仍显示「已连接」、消息发走去不到真对面。
+/// 【v2.2.4 重大修正：改 TCP 优先 + iroh 回退】
+/// 旧实现对**在线**对端只用 `iroh_handshake` 做存活检测。iroh 跨网走海外中继，
+/// 国内链路常不通 → 明明在同一个局域网、TCP 直连可达的设备被误判离线，
+/// 进而使 `send_message`/`send_file` 的 TCP 直连选路失效（peer.online=false），
+/// 消息反而绕远路。同时每个周期都对全部节点发起 iroh 握手，在对端产生大量
+/// 失败入站连接（实测安卓端持续刷 `authentication failed` / `timed out`）。
+///
+/// 现在与 `send_message`/`send_file` 的选路策略对称：
+///   **有 LAN 地址 → 先 TCP 直连（秒回）；TCP 失败 → 再 iroh 跨网。**
 pub async fn auto_reconnect(state: Arc<AppState>) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
     loop {
@@ -893,6 +957,8 @@ pub async fn auto_reconnect(state: Arc<AppState>) {
             }
             _ = ticker.tick() => {}
         }
+        // v2.2.4：先淘汰僵尸记录，否则 peers 表只增不减、每周期白白全量重试。
+        prune_stale_peers(&state).await;
         // 取全部「记住且 token 匹配」的对端（含在线与离线），统一做握手/存活检测。
         let targets: Vec<(String, IpAddr, u16, u16, bool)> = {
             let peers = state.peers.read().await;
@@ -909,32 +975,90 @@ pub async fn auto_reconnect(state: Arc<AppState>) {
             if state.shutdown.is_cancelled() {
                 return;
             }
-            // 在线对端：仅做 iroh 存活检测，失败即置离线（已在 mark_peer_offline 内判重）。
-            if *was_online {
-                match iroh_handshake(&state, node_id).await {
-                    Ok(()) => {} // 仍在线，upsert 已刷新 last_seen
-                    Err(e) => {
-                        tracing::warn!("存活检测: 在线对端 {node_id} 握手失败，置离线: {e}");
-                        mark_peer_offline(&state, node_id).await;
-                    }
+            // ① 同网优先：有有效 LAN 地址就先走 TCP 直连（3s 超时，局域网秒回）
+            let lan_reachable = *ip != IpAddr::V4(Ipv4Addr::UNSPECIFIED) && *tcp_port != 0;
+            if lan_reachable {
+                match manual_connect(&state, *ip, *tcp_port, *api_port).await {
+                    Ok(_) => continue, // 仍在线，last_seen 已刷新
+                    Err(e) => tracing::debug!("TCP 存活检测/重连 {ip}:{tcp_port} 失败: {e}"),
+                }
+            }
+            // ② 跨网回退：iroh（仅当 TCP 不通或无 LAN 地址）
+            #[cfg(target_os = "android")]
+            {
+                // Android：iroh 中继国内不通，跳过（避免每周期长时间挂起）。
+                // TCP 失败且原本在线时不立即置离线，交由 prune_offline 按 last_seen 超时兜底，
+                // 避免偶发抖动导致设备列表闪烁。
+                if !lan_reachable {
+                    tracing::debug!("跳过无 LAN 地址的跨网节点 {node_id}（安卓端不走 iroh）");
                 }
                 continue;
             }
-            // 离线对端：v2.0 优先 iroh 跨网重连；失败再回退 TCP（仅有效 LAN 地址）。
-            if !node_id.is_empty() {
+            #[cfg(not(target_os = "android"))]
+            {
                 match iroh_handshake(&state, node_id).await {
                     Ok(()) => continue,
-                    Err(e) => tracing::debug!("iroh 重连 {node_id} 失败，尝试 TCP: {e}"),
+                    Err(e) => {
+                        if *was_online {
+                            tracing::warn!(
+                                "存活检测: 在线对端 {node_id} TCP 与 iroh 均失败，置离线: {e}"
+                            );
+                            mark_peer_offline(&state, node_id).await;
+                        } else {
+                            tracing::debug!("iroh 重连 {node_id} 失败: {e}");
+                        }
+                    }
                 }
-            }
-            if *ip != IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-                && *tcp_port != 0
-                && let Err(e) = manual_connect(&state, *ip, *tcp_port, *api_port).await
-            {
-                tracing::debug!("自动重连 {ip}:{tcp_port} 失败: {e}");
             }
         }
     }
+}
+
+/// v2.2.4：淘汰失效的对端记录（僵尸清理）。
+///
+/// 背景：`known_peers.json` 只增不减。实测 Mac 端累积 40 条记录，其中 **36 条**
+/// 是 `last_seen == 0`（从未握手成功过）的垃圾——开发测试残留、一次性配对、
+/// 或早已不存在的设备。这些记录每个 15 秒周期都会被重试一遍：
+///   - 本机白白消耗 CPU 与连接资源；
+///   - 在对端产生大量失败入站连接（就是安卓端看到的 `authentication failed`）；
+///   - 界面还会显示一堆根本不存在的设备。
+///
+/// 淘汰条件（`online == true` 的一律保留）：
+///   - `last_seen == 0`：从未成功握过手，无保留价值；
+///   - 离线超过 30 天：长期不在线，重新上线时会被 mDNS/扫描/暗号配对再次发现。
+pub async fn prune_stale_peers(state: &Arc<AppState>) {
+    const STALE_SECS: i64 = 30 * 86400;
+    let now = chrono::Utc::now().timestamp();
+    let dead: Vec<String> = {
+        let peers = state.peers.read().await;
+        peers
+            .values()
+            .filter(|p| {
+                if p.online {
+                    return false;
+                }
+                if p.last_seen == 0 {
+                    return true;
+                }
+                now - p.last_seen > STALE_SECS
+            })
+            .map(|p| p.key())
+            .collect()
+    };
+    if dead.is_empty() {
+        return;
+    }
+    {
+        let mut lock = state.peers.write().await;
+        for k in &dead {
+            lock.remove(k);
+        }
+    }
+    tracing::info!(
+        "淘汰 {} 条失效对端记录（从未连通或离线超 30 天）",
+        dead.len()
+    );
+    save_known_peers(state).await;
 }
 
 /// 持久化已知设备到 `~/.arlink/known_peers.json`（重启后自动重连）。
@@ -1013,7 +1137,10 @@ pub async fn reset_peers_impl(state: &Arc<AppState>, full: bool) -> usize {
             n
         };
         let _ = tokio::fs::write(&path, "[]\n").await;
-        tracing::info!("重置(全清)：清空 {} 个已知对端 + known_peers.json（已备份）", cleared);
+        tracing::info!(
+            "重置(全清)：清空 {} 个已知对端 + known_peers.json（已备份）",
+            cleared
+        );
         return cleared;
     }
     // 温和重置：只清幽灵，保留真实设备（置离线，随后 auto_reconnect 自动复连）
@@ -1028,7 +1155,10 @@ pub async fn reset_peers_impl(state: &Arc<AppState>, full: bool) -> usize {
     };
     // 持久化保留下来的真实设备（覆盖掉文件里的幽灵条目）
     save_known_peers(state).await;
-    tracing::info!("重置(温和)：清掉 {} 个幽灵节点，真实设备保留在地址簿并将自动复连", cleared);
+    tracing::info!(
+        "重置(温和)：清掉 {} 个幽灵节点，真实设备保留在地址簿并将自动复连",
+        cleared
+    );
     cleared
 }
 
@@ -1114,5 +1244,7 @@ pub async fn load_known_peers(state: &Arc<AppState>) {
 
 /// 公开的本机 IP 获取（返回字符串，失败回退 127.0.0.1）。
 pub fn local_ip() -> String {
-    local_ipv4().map(|ip| ip.to_string()).unwrap_or_else(|| "127.0.0.1".to_string())
+    local_ipv4()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
 }

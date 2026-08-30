@@ -8,9 +8,9 @@
 //! - `GET /api/schedule` — 列出所有任务
 //! - `DELETE /api/schedule/:id` — 删除任务
 
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Deserialize, Serialize};
 
 /// 重复模式。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +42,9 @@ pub struct ScheduledTask {
     pub last_sent_date: String,
 }
 
-fn default_enabled() -> bool { true }
+fn default_enabled() -> bool {
+    true
+}
 
 /// 定时调度器。
 pub struct Scheduler {
@@ -105,9 +107,7 @@ impl Scheduler {
                     continue;
                 }
                 // 每日重复：同一天已发送过则跳过
-                if matches!(task.repeat, RepeatMode::Daily)
-                    && task.last_sent_date == today
-                {
+                if matches!(task.repeat, RepeatMode::Daily) && task.last_sent_date == today {
                     continue;
                 }
                 to_execute.push(task.clone());

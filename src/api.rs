@@ -229,7 +229,10 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
             .unwrap_or_else(|| "folder".into());
         let tar_dir = std::env::temp_dir().join(format!("arlink_dirsend_{}", uuid::Uuid::new_v4()));
         if let Err(e) = std::fs::create_dir_all(&tar_dir) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("临时目录创建失败: {e}"))
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("临时目录创建失败: {e}"),
+            )
                 .into_response();
         }
         let tar_path = tar_dir.join(format!(
@@ -254,12 +257,18 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
             Ok(Ok(n)) => n,
             Ok(Err(e)) => {
                 let _ = std::fs::remove_dir_all(&tar_dir);
-                return (StatusCode::INTERNAL_SERVER_ERROR, format!("文件夹归档失败: {e}"))
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("文件夹归档失败: {e}"),
+                )
                     .into_response();
             }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&tar_dir);
-                return (StatusCode::INTERNAL_SERVER_ERROR, format!("归档任务异常: {e}"))
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("归档任务异常: {e}"),
+                )
                     .into_response();
             }
         };
@@ -413,9 +422,14 @@ struct ScheduleReq {
     #[serde(default = "default_repeat")]
     repeat: String,
 }
-fn default_repeat() -> String { "once".to_string() }
+fn default_repeat() -> String {
+    "once".to_string()
+}
 
-async fn add_schedule(State(state): State<Arc<AppState>>, Json(req): Json<ScheduleReq>) -> Response {
+async fn add_schedule(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ScheduleReq>,
+) -> Response {
     let repeat = match req.repeat.as_str() {
         "daily" => crate::scheduler::RepeatMode::Daily,
         _ => crate::scheduler::RepeatMode::Once,
@@ -653,6 +667,24 @@ async fn cleanup(
     let all = q.get("all").map(|v| v == "true").unwrap_or(false);
     let days: i64 = q.get("days").and_then(|v| v.parse().ok()).unwrap_or(30);
     let cutoff = chrono::Utc::now().timestamp() - days * 86400;
+
+    // v2.2.4：`?peers=1` 额外淘汰失效设备记录。
+    // 旧版 cleanup 只清收件箱文件，peers 只增不减（实测累积 36 条从未连通的僵尸），
+    // 每个 15 秒重连周期都会白跑一遍，还会污染设备列表。
+    // 自动清理已内置在 auto_reconnect 里，这里提供手动立即触发的入口。
+    if q.get("peers")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false)
+    {
+        let before_peers = state.peers.read().await.len();
+        crate::discover::prune_stale_peers(&state).await;
+        let after_peers = state.peers.read().await.len();
+        return Json(json!({
+            "peers_removed": before_peers - after_peers,
+            "peers_remaining": after_peers,
+        }))
+        .into_response();
+    }
 
     let mut idx = state.inbox_index.write().await;
     let before = idx.len();

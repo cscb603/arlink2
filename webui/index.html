@@ -51,6 +51,10 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 .bubble{padding:11px 15px;border-radius:18px;font-size:16px;line-height:1.55;word-break:break-word;user-select:text}
 .row.peer .bubble{background:var(--peer);border-top-left-radius:5px}
 .row.me .bubble{background:var(--me);border-top-right-radius:5px}
+/* v2.2.6: 图片消息内联缩略图容器 */
+.img-msg{margin:2px 0}
+.img-msg img{box-shadow:0 4px 16px rgba(0,0,0,.25);transition:transform .12s}
+.img-msg img:hover{transform:scale(1.01)}
 .bubble .pending,.bubble .fail{font-size:11px;margin-left:6px;opacity:.8}
 .meta{font-size:12px;color:var(--muted);padding:0 4px}
 .sys{text-align:center;font-size:13px;color:var(--muted);padding:6px;animation:fadeIn .3s}
@@ -106,6 +110,21 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 #invite-dlg button{padding:10px 16px;border-radius:12px;border:none;font-size:13px;cursor:pointer}
 #invite-dlg .primary{background:var(--accent);color:#0f1419;font-weight:600}
 #invite-dlg .secondary{background:#1e293b;color:var(--txt)}
+
+/* v2.2.2: 自绘改名弹窗（替代原生 prompt，风格与 invite/guide 一致） */
+#rename-overlay{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:95;display:none;align-items:center;justify-content:center}
+#rename-overlay.on{display:flex}
+#rename-dlg{width:min(420px,90%);background:var(--panel);border:1px solid #334155;border-radius:20px;padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+#rename-dlg h3{font-size:17px;margin:0 0 6px 0;color:var(--txt)}
+#rename-dlg .sub{font-size:12px;color:var(--muted);margin-bottom:14px}
+#rename-dlg input{width:100%;padding:11px 14px;border-radius:10px;border:1.5px solid #334155;background:var(--bg);color:var(--txt);font-size:15px;outline:none;box-sizing:border-box;transition:border-color .15s}
+#rename-dlg input:focus{border-color:var(--accent)}
+#rename-dlg .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+#rename-dlg .actions button{padding:10px 20px;border-radius:12px;border:none;font-size:15px;font-weight:600;cursor:pointer;transition:filter .15s}
+#rename-dlg .primary{background:var(--me);color:#fff}
+#rename-dlg .primary:hover{filter:brightness(1.1)}
+#rename-dlg .secondary{background:#1e293b;color:var(--txt)}
+#rename-dlg .secondary:hover{filter:brightness(1.15)}
 /* ── 文件传输进度条（v2.2） ── */
 #progress-bar{position:absolute;bottom:60px;left:0;right:0;height:36px;background:var(--panel);border-top:1px solid #334155;display:flex;align-items:center;padding:0 12px;gap:10px;z-index:20;transition:opacity .3s}
 #progress-bar.hidden{opacity:0;pointer-events:none}
@@ -250,6 +269,7 @@ const TOKEN=new URLSearchParams(location.search).get('token')||'';
 const MY_CODE=new URLSearchParams(location.search).get('code')||'__SERVER_CODE__';
 let MY_NODE_ID=new URLSearchParams(location.search).get('node')||'__SERVER_NODE_ID__';
 let PEERS=[],TARGET='',ALIASES={},INBOX=[],LATEST_CURSOR=0,failCount=0,FILE_PATHS=[];
+let RENAME_KEY=null; // v2.2.2: 自绘改名弹窗当前目标设备 key（null=未打开）
 let bootPhase=0;
 
 let _healthCached=null; // v2.2.1: 缓存 /api/health 结果，避免重复 fetch
@@ -448,24 +468,69 @@ function renderChips(){
   c.innerHTML=html+PEERS.map(p=>{
     const k=pk(p),name=ALIASES[k]||p.device,sel=k===TARGET?' sel':'';
     const via=isLanPeer(p)?'':' · 远程';
-    return '<div class="chip'+sel+'" onclick="pick(\''+k+'\')" ondblclick="renameAlias(\''+k+'\',\''+name.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+'\')" title="点击选择聊天对象 | 双击重命名·给这设备起个名"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
+    return '<div class="chip'+sel+'" onclick="pick(event,\''+k+'\')" oncontextmenu="event.preventDefault();renameAlias(\''+k+'\',\''+name.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+'\')" title="点击选择 | 双击/右键重命名·给这设备起个名"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
   }).join('');
 }
-function pick(k){TARGET=k;renderChips();}
+function pick(ev,k){
+  // v2.2.3: 用 event.detail 稳定判定——单击选中；双击（detail>=2）直接弹改名窗。
+  // 不依赖 dblclick 事件合成（renderChips 会重建 DOM，跨重建的两次 click 可能不合成 dblclick）。
+  if(ev&&ev.detail>=2){
+    const p=PEERS.find(x=>pk(x)===k);
+    const cur=ALIASES[k]||(p&&p.device)||'';
+    renameAlias(k,cur);return;
+  }
+  if(TARGET!==k){TARGET=k;renderChips();}
+}
 function pickGroup(){TARGET='__group__';renderChips();}
 
-// 双击重命名设备：弹 prompt 输入新名字 → 存到 /api/aliases（persist 到 aliases.json）→ 本地刷新，消息来源自动跟随
+// 双击重命名设备：打开自绘弹窗 → 存到 /api/aliases（persist 到 aliases.json）→ 本地刷新，消息来源自动跟随
 function renameAlias(k,oldName){
   const cur=ALIASES[k]||oldName||'';
-  const nn=prompt('给这台设备起个名字（双击改名，消息来源会跟着显示这个名）:',cur);
-  if(nn===null||nn.trim()==='')return;
-  ALIASES[k]=nn.trim();
-  // 乐观更新 UI
-  renderChips();
-  // 持久化：拉全量 -> 改这一条 -> 整体 POST 回去
+  RENAME_KEY=k;
+  const overlay=document.getElementById('rename-overlay');
+  const input=document.getElementById('rename-input');
+  input.value=cur;
+  input.placeholder='给这台设备起个名字';
+  overlay.classList.add('on');
+  focusRenameInput();
+}
+// v2.2.3: 让改名输入框可靠获得焦点（wry/WKWebView 里 input.focus() 常因窗口焦点未就绪而失效）。
+function focusRenameInput(){
+  const input=document.getElementById('rename-input');
+  if(!input)return;
+  // 连试几轮：等 display:flex 生效 + WebView 窗口焦点到位
+  let tries=0;
+  const attempt=()=>{
+    input.focus();
+    // 全选已有文本，用户直接输入即可覆盖（也可 Ctrl+A）
+    if(input.value)try{input.setSelectionRange(0,input.value.length);}catch(e){}
+    tries++;
+    if(document.activeElement!==input && tries<6){setTimeout(attempt,120);}
+  };
+  attempt();
+  // 窗口级保险：双击改名的用户很可能二次点击弹窗区域，此时再抢一次焦点
+  setTimeout(()=>{if(document.activeElement!==input){input.focus();}},400);
+}
+function closeRenameDlg(){
+  RENAME_KEY=null;
+  document.getElementById('rename-overlay').classList.remove('on');
+}
+function commitRename(){
+  const k=RENAME_KEY;
+  const input=document.getElementById('rename-input');
+  const nn=(input.value||'').trim();
+  if(!k)return;
+  if(!nn){sysMsg('⚠️ 名字不能是空的');input.focus();return;}
+  closeRenameDlg();
+  saveAlias(k,nn);
+}
+// 持久化：拉全量 -> 改这一条 -> 整体 POST 回去
+function saveAlias(k,newName){
+  ALIASES[k]=newName;
+  renderChips(); // 乐观更新 UI
   fetch('/api/aliases?token='+encodeURIComponent(TOKEN)).then(r=>r.json()).catch(()=>({}))
-    .then(all=>{all=all||{};all[k]=nn.trim();return fetch('/api/aliases?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(all)}).then(r=>r.json()).then(()=>true);})
-    .then(()=>sysMsg('✅ 已重命名 → '+nn.trim()))
+    .then(all=>{all=all||{};all[k]=newName;return fetch('/api/aliases?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(all)}).then(r=>r.json()).then(()=>true);})
+    .then(()=>sysMsg('✅ 已重命名 → '+newName))
     .catch(()=>sysMsg('❌ 重命名保存失败'));
 }
 
@@ -609,6 +674,21 @@ async function nativeDrop(paths){
 async function onFiles(files){
   if(!files.length)return;
   for(const f of files){
+    // v2.2.6: 图片 -> 先在自己这边弹预览气泡（本地 blob URL，不依赖后端收件箱），
+    //          同时走 /api/upload 发送；对端收到后内联显示同一张图。
+    const isImg=f.type&&f.type.indexOf('image/')===0;
+    if(isImg){
+      document.getElementById('empty-state').classList.add('hidden');
+      chat().style.display='flex';
+      const url=URL.createObjectURL(f);
+      const fn=escapeHtml(f.name||'图片.png');
+      bubble('me',
+        '<div class="img-msg">'+
+          '<div style="font-size:12px;color:var(--muted);margin-bottom:4px">🖼 已发送</div>'+
+          '<img src="'+url+'" alt="" style="max-width:260px;max-height:260px;border-radius:10px;display:block;cursor:zoom-in" onclick="openImgPreview(this.src,\''+url+'\',\''+fn.replace(/'/g,"\\'")+'\')">'+
+        '</div>');
+      setTimeout(()=>URL.revokeObjectURL(url),60000); // 60s 后释放对象 URL
+    }
     sysMsg('📤 正在发送 '+f.name+'…');
     try{
       const r=await fetch('/api/upload?name='+encodeURIComponent(f.name)+'&to='+encodeURIComponent(curTarget())+'&token='+encodeURIComponent(TOKEN),{method:'POST',body:f});
@@ -618,6 +698,33 @@ async function onFiles(files){
     }catch(e){sysMsg('❌ '+f.name+' 没送出去');}
   }
 }
+
+// ── v2.2.6: 剪贴板图片粘贴即发（微信式）─────────────────────────
+// 桌面端（Mac/Win）在输入框 Ctrl+V 粘贴剪贴板里的图片时，
+// 立即转成 File 走 /api/upload 发送给当前选中伙伴（对端内联显示成 <img>）。
+// 剪贴板只有纯文本/无图片时不拦截、不 preventDefault，照常文本粘贴。
+document.addEventListener('paste',function(e){
+  const items=(e.clipboardData||{}).items||[];
+  let imgFile=null;
+  for(let i=0;i<items.length;i++){
+    const it=items[i];
+    if(it.type&&it.type.indexOf('image/')===0){
+      const f=it.getAsFile();
+      if(f){imgFile=f;break;}
+    }
+  }
+  if(!imgFile)return;                   // 无图片→不拦截文本粘贴
+  e.preventDefault();                   // 有图片→接管，阻止默认(避免把图片塞进textarea)
+  // 未选伙伴时提示
+  if(!curTarget()){sysMsg('⚠️ 先选一个伙伴再粘贴图片');return;}
+  // 给粘贴图片一个稳定的扩展名（getAsFile 返回的 name 常为空/无扩展名）
+  // 这样对端能按 mime 识别为图片、内联显示压缩决策也能走对。
+  const ext=(imgFile.type.split('/')[1]||'png').replace('jpeg','jpg').split('+')[0]||'png';
+  const safeName=imgFile.name||('粘贴图片-'+Date.now()+'.'+ext);
+  try{imgFile=new File([imgFile],safeName,{type:imgFile.type});}catch(_){}
+  // 走现有文件上传管道（与拖拽/📎按钮一致）
+  onFiles([imgFile]);
+});
 
 // ═══════════ 收件箱 ═══════════
 async function startInboxPoll(){
@@ -663,14 +770,64 @@ async function revealPath(p){
 }
 
 // 收到文件/文件夹 → 消息流里直接出一条带「打开文件夹」按钮的气泡
+// v2.2.6: 收到的图片（mime 以 image/ 开头）直接内联显示缩略图 <img>，
+//         点和微信一致——对端能看到图本身，不再只是一个「收到文件」气泡。
 function fileBubble(d){
   const i=FILE_PATHS.push(d.path||'')-1;
   const isDir=!!d.is_dir||d.mime==='inode/directory';
+  const isImg=!isDir&&d.mime&&d.mime.indexOf('image/')===0;
   const icon=isDir?'📁':'📄';
   const label=isDir?'文件夹':'文件';
+  const meta=(d.from?('来自 '+(ALIASES[d.from]||d.from)+' · '):'')+'已存入 下载/ARLink';
+  if(isImg){
+    // 图片内联：用 msg_id 拉字节流渲染 <img>，标题行 + 缩略图（点开大图/保存原图）
+    const imgUrl='/api/inbox/file/'+encodeURIComponent(d.msg_id||'')+'?token='+encodeURIComponent(TOKEN);
+    const fn=escapeHtml(d.filename||'图片'); const fi=i;
+    bubble('peer',
+      '<div class="img-msg">'+
+        '<div style="font-size:12px;color:var(--muted);margin-bottom:4px">🖼 '+fn+(d.size?' <span style="color:var(--muted)">('+(d.size/1024).toFixed(1)+'KB)</span>':'')+'</div>'+
+        '<img src="'+imgUrl+'" alt="'+fn+'" '+
+          'style="max-width:260px;max-height:260px;border-radius:10px;cursor:zoom-in;display:block" '+
+          'onclick="openImgPreview(this.src,\''+imgUrl+'\',\''+fn.replace(/'/g,"\\'")+'\')">'+
+        '<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">'+
+          '<button style="font-size:12px;padding:4px 12px;cursor:pointer" onclick="openImgPreviewFromUrl(\''+imgUrl+'\',\''+fn.replace(/'/g,"\\'")+'\')">🔍 查看大图</button>'+
+          '<button style="font-size:12px;padding:4px 12px;cursor:pointer" onclick="saveImg(\''+imgUrl+'\',\''+fn.replace(/'/g,"\\'")+'\')">💾 保存原图</button>'+
+          '<button style="font-size:12px;padding:4px 12px;cursor:pointer" onclick="revealPath(FILE_PATHS['+fi+'])">📂 文件夹</button>'+
+        '</div>'+
+      '</div>',
+      meta);
+    return;
+  }
   bubble('peer',icon+' '+escapeHtml(d.filename||label)+(!isDir&&d.size?' <span style="color:var(--muted);font-size:12px">('+(d.size/1024).toFixed(1)+'KB)</span>':'')+
     '<br><button style="margin-top:6px;font-size:12px;padding:4px 12px;cursor:pointer" onclick="revealPath(FILE_PATHS['+i+'])">📂 打开'+(isDir?'该文件夹':'文件夹')+'</button>',
-    (d.from?('来自 '+(ALIASES[d.from]||d.from)+' · '):'')+'已存入 下载/ARLink');
+    meta);
+}
+
+// ── v2.2.6: 图片消息 微信式大图预览 + 保存原图 ──────────────────
+let _previewSrc='',_previewName='';
+function openImgPreview(src,originUrl,name){
+  _previewSrc=originUrl||src; _previewName=name||'图片.png';
+  document.getElementById('img-preview-img').src=src;
+  document.getElementById('img-preview-save').style.display='inline-block';
+  document.getElementById('img-preview-overlay').style.display='flex';
+}
+// 对端图片：直接用 URL 拉字节流预览
+function openImgPreviewFromUrl(url,name){ openImgPreview(url,url,name); }
+function closeImgPreview(){ document.getElementById('img-preview-overlay').style.display='none'; }
+// 保存原图：把（对端字节流/本地 blob）下载成文件
+function saveImg(url,name){
+  fetch(url).then(r=>r.blob()).then(b=>sinkBlob(b,name)).catch(e=>sysMsg('❌ 保存失败: '+e));
+}
+function sinkBlob(data,name){
+  try{
+    const a=document.getElementById('img-preview-link');
+    a.href=URL.createObjectURL(data); a.download=name||'图片.png'; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }catch(e){sysMsg('❌ 保存失败');}
+}
+function savePreviewImg(ev){
+  if(ev)ev.stopPropagation();
+  fetch(_previewSrc).then(r=>r.blob()).then(b=>sinkBlob(b,_previewName)).catch(e=>sysMsg('❌ 保存失败: '+e));
 }
 
 // ═══════════ 别名 ═══════════
@@ -866,6 +1023,31 @@ startMessagePoll();   // 文字消息兜底轮询（SSE 断线窗口期不丢消
     </div>
     <div style="text-align:right;margin-top:12px">
       <button class="secondary" style="padding:8px 16px;border-radius:10px;border:none;font-size:13px;background:#1e293b;color:var(--txt);cursor:pointer" onclick="closeScheduleDlg()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- v2.2.2: 自绘改名弹窗 -->
+<div id="rename-overlay" onclick="closeRenameDlg()">
+  <div id="rename-dlg" onclick="event.stopPropagation()">
+    <h3>✏️ 给这台设备起个名字</h3>
+    <div class="sub" style="margin:0 0 14px 0;font-size:12px;color:var(--muted)">消息来源会跟着显示这个名字</div>
+    <input type="text" id="rename-input" placeholder="输入新名字…" maxlength="30" onkeydown="if(event.key==='Enter'){event.preventDefault();commitRename()}">
+    <div class="actions">
+      <button class="secondary" onclick="closeRenameDlg()">取消</button>
+      <button class="primary" onclick="commitRename()">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- v2.2.6: 图片消息大图预览（微信式）：点缩略图弹大图，可保存原图/打开文件夹 -->
+<div id="img-preview-overlay" onclick="closeImgPreview()" style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:120;display:none;align-items:center;justify-content:center;flex-direction:column">
+  <div onclick="event.stopPropagation()" style="max-width:92vw;max-height:88vh;display:flex;flex-direction:column;align-items:center">
+    <img id="img-preview-img" src="" alt="" style="max-width:92vw;max-height:76vh;border-radius:6px;object-fit:contain;background:#000">
+    <div style="margin-top:14px;display:flex;gap:10px">
+      <button id="img-preview-save" onclick="savePreviewImg(event)" style="padding:8px 18px;border-radius:10px;border:none;font-size:13px;cursor:pointer;background:var(--accent);color:#0f1419;font-weight:600">💾 保存原图</button>
+      <button onclick="closeImgPreview()" style="padding:8px 18px;border-radius:10px;border:none;font-size:13px;cursor:pointer;background:#1e293b;color:var(--txt)">关闭</button>
+      <a id="img-preview-link" href="" download="" style="display:none"></a>
     </div>
   </div>
 </div>

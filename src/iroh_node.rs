@@ -261,7 +261,9 @@ impl ProtocolHandler for MsgHandler {
                 ack.node_id = Some(state.iroh.node_id().to_string());
                 // PEX：本机地址簿捎给对端
                 let remote_id = remote.to_string();
-                ack.extra = Some(serde_json::json!({"pex": crate::discover::pex_list(state, &remote_id).await}));
+                ack.extra = Some(
+                    serde_json::json!({"pex": crate::discover::pex_list(state, &remote_id).await}),
+                );
                 write_frame(&mut send, &ack, &[])
                     .await
                     .map_err(|e| AcceptError::from_boxed(e.into()))?;
