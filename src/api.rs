@@ -46,6 +46,12 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/scan", post(scan_lan_handler))
         .route("/api/cleanup", post(cleanup))
         .route("/api/reset", post(reset))
+        .route("/api/group/info", get(group_info))
+        .route("/api/group/join", post(group_join))
+        .route("/api/group/leave", post(group_leave))
+        .route("/api/blocked", get(blocked_list))
+        .route("/api/peer/block", post(peer_block))
+        .route("/api/peer/unblock", post(peer_unblock))
         .route("/api/aliases", get(get_aliases).post(set_aliases))
         .route("/api/reveal", post(reveal))
         .route("/api/inbox/file/:msg_id", get(inbox_file))
@@ -739,6 +745,89 @@ async fn reset(
         "data": {"cleared": cleared, "identity_scheduled": reset_identity}
     }))
     .into_response()
+}
+
+/// 查询当前组信息（组码明文 = 本机生效的组身份，供 UI 显示/复制）。
+async fn group_info(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let is_default = state.token == crate::DEFAULT_TOKEN;
+    Json(json!({
+        "group_code": state.token,
+        "device": state.device,
+        "is_default": is_default,
+    }))
+}
+
+/// 加入/创建组：设置组码并清空对端，随后自重启应用（安卓提示手动重启）。
+async fn group_join(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let code = q
+        .get("code")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let code = crate::discover::join_group(&state, &code).await;
+    let restarting = schedule_restart();
+    Json(json!({
+        "status": "ok",
+        "data": {"group_code": code, "restarting": restarting}
+    }))
+}
+
+/// 退出当前组：清空对端 + 生成新组码，随后自重启应用。
+async fn group_leave(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let new_code = crate::discover::leave_group(&state).await;
+    let restarting = schedule_restart();
+    Json(json!({
+        "status": "ok",
+        "data": {"group_code": new_code, "restarting": restarting}
+    }))
+}
+
+/// 列出已拉黑设备（node_id + 设备名）。
+async fn blocked_list(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let blocked = state.blocked.read().await;
+    let list: Vec<_> = blocked
+        .iter()
+        .map(|(node_id, device)| json!({"node_id": node_id, "device": device}))
+        .collect();
+    Json(json!({"count": list.len(), "blocked": list}))
+}
+
+/// 单向拉黑某设备（即时生效、无需重启）。
+async fn peer_block(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let node = q.get("node").cloned().unwrap_or_default();
+    let ok = crate::discover::block_peer(&state, &node).await;
+    Json(json!({"status": "ok", "data": {"blocked": ok, "node_id": node}}))
+}
+
+/// 解除拉黑（即时生效、无需重启）。
+async fn peer_unblock(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let node = q.get("node").cloned().unwrap_or_default();
+    let ok = crate::discover::unblock_peer(&state, &node).await;
+    Json(json!({"status": "ok", "data": {"unblocked": ok, "node_id": node}}))
+}
+
+/// 安排自重启：桌面端延迟 800ms 后重启进程（让 HTTP 响应先发出），安卓返回 false（UI 提示手动重启）。
+fn schedule_restart() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        return false;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            crate::self_restart();
+        });
+        true
+    }
 }
 
 /// 获取设备别名映射（持久化到 `~/.arlink/aliases.json`）。

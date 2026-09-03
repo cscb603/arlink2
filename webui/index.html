@@ -27,7 +27,7 @@ header .text-btn{color:var(--accent);font-weight:600}
 
 /* ── 折叠连接面板 ── */
 #conn-panel{flex-shrink:0;background:var(--panel);border-bottom:1px solid #0f172a;transition:max-height .25s ease;overflow:hidden;max-height:38px}
-#conn-panel.open{max-height:420px}
+#conn-panel.open{max-height:600px}
 #conn-bar{height:38px;padding:0 16px;display:flex;align-items:center;justify-content:space-between;font-size:14px;color:var(--muted)}
 #conn-bar b{font-weight:600;color:var(--txt)}
 #conn-bar button{font-size:13px;color:var(--accent);background:none;border:none;cursor:pointer;padding:4px 8px}
@@ -151,6 +151,15 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
 .conn-line input:focus{border-color:var(--accent)}
 .conn-line button{white-space:nowrap;padding:8px 14px;border-radius:8px;border:none;font-size:12px;cursor:pointer}
 .conn-hint{font-size:12px;color:var(--muted);margin-top:4px}
+/* ── 分组 / 黑名单（v2.3） ── */
+.group-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:700;color:var(--accent);letter-spacing:.5px}
+.chip .chip-x{margin-left:4px;padding:0 5px;color:var(--muted);font-size:13px;border-radius:50%;line-height:1.2;cursor:pointer;transition:color .12s}
+.chip .chip-x:hover{color:var(--err)}
+.blocked-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:#1e293b;font-size:13px;margin-bottom:5px}
+.blocked-item .bname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.blocked-item button{padding:4px 14px;border-radius:8px;border:none;background:var(--accent);color:#0f1419;font-weight:600;font-size:12px;cursor:pointer}
+#blocked-list{max-height:150px;overflow-y:auto}
+
 </style>
 </head>
 <body>
@@ -204,6 +213,25 @@ main{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column
           <button onclick="doReset()" style="background:#1e293b;color:var(--err);border:1px solid rgba(239,68,68,.3);padding:6px 12px;font-size:12px;border-radius:8px">♻️ 重置连接（遇异常时使用）</button>
           <button onclick="doCleanup()" style="background:#1e293b;color:var(--muted);padding:6px 12px;font-size:12px;border-radius:8px">🗑 清理旧文件</button>
         </div>
+      </div>
+      <div class="conn-section">
+        <div class="conn-section-label">👥 分组（朋友 / 工作圈分开）</div>
+        <div class="conn-line">
+          <span style="font-size:13px;color:var(--muted)">组码：<span class="group-code" id="group-code">加载中…</span></span>
+          <button onclick="copyGroupCode()" title="复制组码发给要拉进同一组的人">复制</button>
+        </div>
+        <div class="conn-line">
+          <input type="text" id="group-code-input" placeholder="粘贴对方组码，加入同组" onkeydown="if(event.key==='Enter')doJoinGroup()" style="flex:1">
+          <button onclick="doJoinGroup()" title="换到对方组码，重启后只连同组设备">加入组</button>
+        </div>
+        <div class="conn-line">
+          <button onclick="doLeaveGroup()" style="background:#1e293b;color:var(--warn);border:1px solid rgba(249,115,22,.35)">🚪 退出当前组并重建新组</button>
+        </div>
+        <div class="conn-hint">默认组所有设备自动互通。换组码后本机只连同组设备，重启生效。</div>
+      </div>
+      <div class="conn-section">
+        <div class="conn-section-label">🚫 已拉黑设备（单向不再连接）</div>
+        <div id="blocked-list"><div class="conn-hint" style="color:var(--muted)">暂无拉黑的设备</div></div>
       </div>
     </div>
   </div>
@@ -269,6 +297,7 @@ const TOKEN=new URLSearchParams(location.search).get('token')||'';
 const MY_CODE=new URLSearchParams(location.search).get('code')||'__SERVER_CODE__';
 let MY_NODE_ID=new URLSearchParams(location.search).get('node')||'__SERVER_NODE_ID__';
 let PEERS=[],TARGET='',ALIASES={},INBOX=[],LATEST_CURSOR=0,failCount=0,FILE_PATHS=[];
+let GROUP_CODE='',GROUP_IS_DEFAULT=true,BLOCKED=[]; // v2.3: 组码 + 设备黑名单
 let RENAME_KEY=null; // v2.2.2: 自绘改名弹窗当前目标设备 key（null=未打开）
 let bootPhase=0;
 
@@ -322,6 +351,7 @@ if(codeEl){
       if(d.status==='ok'){
         bootPhase=1;
         loadAliases();
+        loadGroupInfo();
         fetchInfo();
         return;
       }
@@ -440,6 +470,7 @@ function fetchInfo(){
       }
     }
     renderChips();
+    loadBlocked();
     markConn(true);
   }).catch(()=>{
     markConn(false);
@@ -468,7 +499,8 @@ function renderChips(){
   c.innerHTML=html+PEERS.map(p=>{
     const k=pk(p),name=ALIASES[k]||p.device,sel=k===TARGET?' sel':'';
     const via=isLanPeer(p)?'':' · 远程';
-    return '<div class="chip'+sel+'" onclick="pick(event,\''+k+'\')" oncontextmenu="event.preventDefault();renameAlias(\''+k+'\',\''+name.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+'\')" title="点击选择 | 双击/右键重命名·给这设备起个名"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span></div>';
+    const x=p.node_id?'<span class="chip-x" title="拉黑此设备（单向不再连接）" onclick="event.stopPropagation();doBlockPeer(\''+k+'\')">✕</span>':'';
+    return '<div class="chip'+sel+'" onclick="pick(event,\''+k+'\')" oncontextmenu="event.preventDefault();renameAlias(\''+k+'\',\''+name.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+'\')" title="点击选择 | 双击/右键重命名·给这设备起个名"><span class="dot"></span>'+escapeHtml(name)+'<span class="via">'+via+'</span>'+x+'</div>';
   }).join('');
 }
 function pick(ev,k){
@@ -592,6 +624,74 @@ function doManualConnectByIP(ip){
   document.getElementById('connect-ip').value=ip;
   toggleConnPanel();
   doManualConnect();
+}
+
+// ═══════════ 分组 / 设备黑名单（v2.3） ═══════════
+function loadGroupInfo(){
+  api('/api/group/info').then(d=>{
+    GROUP_CODE=d.group_code||'';
+    GROUP_IS_DEFAULT=!!d.is_default;
+    const el=document.getElementById('group-code');
+    if(el) el.textContent=GROUP_IS_DEFAULT?'默认组（自动连回）':GROUP_CODE;
+  }).catch(()=>{});
+}
+function copyGroupCode(){
+  if(GROUP_IS_DEFAULT){sysMsg('当前是默认组（所有设备自动互通），无需组码');return;}
+  if(!GROUP_CODE){sysMsg('组码加载中，稍后再试');return;}
+  const ta=document.createElement('textarea');
+  ta.value=GROUP_CODE;document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');}catch(e){}
+  document.body.removeChild(ta);
+  sysMsg('✓ 已复制组码 '+GROUP_CODE+'，发给对方「加入组」即可');
+}
+function doJoinGroup(){
+  const code=(document.getElementById('group-code-input').value||'').trim();
+  if(!code)return sysMsg('请先粘贴对方的组码');
+  sysMsg('👥 正在加入组…');
+  api('/api/group/join?code='+encodeURIComponent(code),{method:'POST'}).then(d=>{
+    const c=d&&d.data&&d.data.group_code||code;
+    if(d&&d.data&&d.data.restarting)sysMsg('✅ 已加入组 '+c+'，正在重启应用…');
+    else sysMsg('✅ 已加入组 '+c+'，请手动重启应用生效');
+    document.getElementById('group-code-input').value='';
+  }).catch(()=>sysMsg('❌ 加入组失败'));
+}
+function doLeaveGroup(){
+  if(!confirm('退出当前组并生成新组码？\n\n本机将断开组内所有设备；回家/换环境重新连接时不会自动连回旧组。'))return;
+  sysMsg('🚪 正在退出并重建新组…');
+  api('/api/group/leave',{method:'POST'}).then(d=>{
+    const c=d&&d.data&&d.data.group_code||'';
+    if(d&&d.data&&d.data.restarting)sysMsg('✅ 已生成新组码 '+c+'，正在重启应用…');
+    else sysMsg('✅ 已生成新组码 '+c+'，请手动重启应用生效');
+  }).catch(()=>sysMsg('❌ 退出组失败'));
+}
+function loadBlocked(){
+  api('/api/blocked').then(d=>{
+    BLOCKED=(d.blocked||[]);
+    const el=document.getElementById('blocked-list');
+    if(!el)return;
+    if(!BLOCKED.length){el.innerHTML='<div class="conn-hint" style="color:var(--muted)">暂无拉黑的设备</div>';return;}
+    el.innerHTML=BLOCKED.map(b=>{
+      const short=b.node_id?b.node_id.slice(0,8):'';
+      const nm=b.device||('设备 '+short);
+      return '<div class="blocked-item"><span class="bname">'+escapeHtml(nm)+'</span><button onclick="doUnblockPeer(\''+b.node_id+'\')">加回</button></div>';
+    }).join('');
+  }).catch(()=>{});
+}
+function doBlockPeer(k){
+  const p=PEERS.find(x=>pk(x)===k);
+  const name=ALIASES[k]||(p&&p.device)||'这台设备';
+  if(!confirm('拉黑「'+name+'」？\n\n拉黑后本机不再连接/显示对方（单向）。对方若要彻底断开，也需在他那边拉黑你，或你们换到不同组。'))return;
+  api('/api/peer/block?node='+encodeURIComponent(k),{method:'POST'}).then(d=>{
+    sysMsg('⛔ 已拉黑 '+name);
+    if(TARGET===k)TARGET='';
+    fetchInfo();loadBlocked();
+  }).catch(()=>sysMsg('❌ 拉黑失败'));
+}
+function doUnblockPeer(nodeId){
+  api('/api/peer/unblock?node='+encodeURIComponent(nodeId),{method:'POST'}).then(d=>{
+    sysMsg('↩️ 已加回，对方下次被发现即可重新连接');
+    loadBlocked();fetchInfo();
+  }).catch(()=>sysMsg('❌ 加回失败'));
 }
 
 // ═══════════ 聊天 ═══════════

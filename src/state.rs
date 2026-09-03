@@ -152,6 +152,9 @@ pub struct AppState {
     pub pipes: Pipes,
     /// 已知对等设备（key -> info）。
     pub peers: RwLock<HashMap<String, PeerInfo>>,
+    /// 设备黑名单（node_id -> 设备名，v2.3 起）：单向拉黑的对端，发现层直接忽略、不再连接。
+    /// 持久化到 `~/.arlink/blocked.json`。
+    pub blocked: RwLock<HashMap<String, String>>,
     /// 收件箱索引（bounded，上限 1000 条）。
     pub inbox_index: RwLock<VecDeque<InboxEntry>>,
     /// 收件箱自动递增游标。

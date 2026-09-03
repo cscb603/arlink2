@@ -86,7 +86,118 @@ impl Drop for PidLock {
 
 /// 内置默认 Token：两端使用同一份二进制即自动一致，无需用户配置。
 /// 如需多组设备隔离，仍可各自用 `--token <自定义>` 覆盖。
-const DEFAULT_TOKEN: &str = "arlink-xtap-2026";
+pub const DEFAULT_TOKEN: &str = "arlink-xtap-2026";
+
+/// 组码配置文件名（`~/.arlink/arlink.json`）：持久化"组"身份（即 token）。
+const GROUP_CONFIG_FILE: &str = "arlink.json";
+/// 设备黑名单文件名（`~/.arlink/blocked.json`）：单向拉黑的 node_id 列表。
+const BLOCKED_FILE: &str = "blocked.json";
+
+/// 读取持久化组码；无文件或为空返回 None。
+fn load_group_code(root: &std::path::Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Cfg {
+        #[serde(default)]
+        group_code: String,
+    }
+    let s = std::fs::read_to_string(root.join(GROUP_CONFIG_FILE)).ok()?;
+    let cfg: Cfg = serde_json::from_str(&s).ok()?;
+    if cfg.group_code.is_empty() {
+        None
+    } else {
+        Some(cfg.group_code)
+    }
+}
+
+/// 写入组码到配置。
+pub fn save_group_code(root: &std::path::Path, code: &str) {
+    let path = root.join(GROUP_CONFIG_FILE);
+    if let Ok(s) = serde_json::to_string_pretty(&serde_json::json!({ "group_code": code })) {
+        let _ = std::fs::write(&path, s);
+    }
+}
+
+/// 读取设备黑名单（node_id -> 设备名）。
+pub fn load_blocked(root: &std::path::Path) -> std::collections::HashMap<String, String> {
+    match std::fs::read_to_string(root.join(BLOCKED_FILE)) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Err(_) => std::collections::HashMap::new(),
+    }
+}
+
+/// 持久化设备黑名单。
+pub fn save_blocked(root: &std::path::Path, blocked: &std::collections::HashMap<String, String>) {
+    let path = root.join(BLOCKED_FILE);
+    if let Ok(s) = serde_json::to_string_pretty(blocked) {
+        let _ = std::fs::write(&path, s);
+    }
+}
+
+/// 解析本机 token：CLI `--token` > 配置 group_code > 内置默认。
+/// 若落到内置默认且配置缺失，落盘一份，保证后续"换组码"有处可写。
+fn resolve_token(args: &Args, root: &std::path::Path) -> String {
+    if let Some(t) = &args.token {
+        return t.clone();
+    }
+    if let Some(code) = load_group_code(root) {
+        return code;
+    }
+    let t = DEFAULT_TOKEN.to_string();
+    save_group_code(root, &t);
+    t
+}
+
+/// 生成一个可读短组码（如 `A7F3-9K2`），避开易混字符；非加密用途（token_hash 才是摘要）。
+pub fn gen_group_code() -> String {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+    let bytes = uuid::Uuid::new_v4().as_bytes().to_owned();
+    let mut s = String::with_capacity(7);
+    for (i, byte) in bytes.iter().take(6).enumerate() {
+        s.push(ALPHABET[(*byte as usize) % ALPHABET.len()] as char);
+        if i == 2 {
+            s.push('-');
+        }
+    }
+    s
+}
+
+/// 换组码后自重启（桌面端）：写入新配置后由 API 层调用。
+/// 安卓（`cfg(target_os = "android")`）不适用，走 UI 提示手动重启。
+#[cfg(not(target_os = "android"))]
+pub fn self_restart() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    // 保留原始命令行参数（--api-port / --tcp-port / --agent-link / --token 等），
+    // 否则重启后会退回默认端口与默认行为，用户自定义启动方式丢失。
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(app) = app_bundle_path(&exe) {
+            // `open` 无法传参，但 .app 场景本来就是双击启动（无参数），直接重启整包。
+            let _ = std::process::Command::new("open").arg(app).spawn();
+        } else {
+            let _ = std::process::Command::new(&exe).args(&argv).spawn();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new(&exe).args(&argv).spawn();
+    }
+    std::process::exit(0);
+}
+
+/// 若当前二进制位于 `*.app/Contents/MacOS/` 内，返回 .app 根目录（用于 `open` 重启整包）。
+#[cfg(target_os = "macos")]
+fn app_bundle_path(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    if contents.file_name()? == "Contents" {
+        contents.parent().map(|p| p.to_path_buf())
+    } else {
+        None
+    }
+}
 
 /// 命令行参数（极简手写解析，不引入 clap）。
 #[derive(Clone)]
@@ -329,16 +440,13 @@ fn main() -> error::Result<()> {
 /// 启动前准备：token / 目录 / 端口 / state / 收件箱与续传扫描。
 /// 返回 (state, token, api_port)，供后续服务模式或原生窗口使用。
 async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
-    // Token：--token 指定，否则使用内置默认（两端一致即可零配置互通）
-    let token = args
-        .token
-        .clone()
-        .unwrap_or_else(|| DEFAULT_TOKEN.to_string());
-    let token_hash = AppState::hash_token(&token);
-
-    // 目录初始化（§2.11）
+    // 目录初始化（§2.11）——需先于 token 解析（组码持久化在 dirs.root 下）
     let dirs = ArDirs::init()?;
     path_util::check_writable(&dirs.inbox)?;
+
+    // Token 优先级：CLI --token > 配置 group_code > 内置默认（两端一致即可零配置互通）
+    let token = resolve_token(args, &dirs.root);
+    let token_hash = AppState::hash_token(&token);
 
     // 端口已由 main 线程一次性分配并写入 args（含单实例 PID 锁防双开），
     // 此处直接使用，不再二次探测，避免主线程窗口与后台服务端口不一致的竞态白屏。
@@ -377,6 +485,7 @@ async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16)> {
         speed: Arc::new(RwLock::new(SpeedWindow::new())),
         pipes,
         peers: RwLock::new(std::collections::HashMap::new()),
+        blocked: RwLock::new(load_blocked(&dirs.root)),
         inbox_index: RwLock::new(VecDeque::new()),
         inbox_cursor: AtomicU64::new(0),
         agent_log: RwLock::new(VecDeque::new()),

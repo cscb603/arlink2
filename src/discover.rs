@@ -148,6 +148,10 @@ async fn handle_resolved(state: &Arc<AppState>, info: &ServiceInfo, my_instance:
     if tcp_port == 0 {
         return;
     }
+    // v2.3：黑名单过滤——被拉黑的设备即使仍在广播，也直接忽略，不再登记/连接。
+    if !node_id.is_empty() && state.blocked.read().await.contains_key(&node_id) {
+        return;
+    }
     let Some(ip) = info.get_addresses().iter().next().copied() else {
         return;
     };
@@ -386,6 +390,11 @@ pub async fn manual_connect(
         online: true,
         last_seen: chrono::Utc::now().timestamp(),
     };
+    // v2.3：黑名单过滤——握手后发现对方已被本机拉黑，不登记、不落盘。
+    // 覆盖子网扫描 / 一键扫描等「先连后知身份」的路径。
+    if !info.node_id.is_empty() && state.blocked.read().await.contains_key(&info.node_id) {
+        anyhow::bail!("对端已被本机拉黑，拒绝登记");
+    }
     // v2.2.4 优化：只在状态真正变化时才广播 SSE + 落盘。
     // `auto_reconnect` 每 15 秒会对**已在线**对端再调一次本函数做存活检测；
     // 若无脑广播 + 写盘，就会周期性刷前端 UI（SSE "peer" 事件触发界面重绘）
@@ -502,6 +511,10 @@ pub async fn upsert_peer_online(
     // v2.1 撞车加固：能走到这里说明是**从网络上收到的远端握手/消息**，若对方自称的
     // node_id 与本机相同，必是 key 克隆（本机 iroh 不会跟自己握手）→ 触发自愈。
     if node_id.is_empty() {
+        return;
+    }
+    // v2.3：黑名单过滤——被拉黑的设备握手/消息一律忽略，不再登记。
+    if state.blocked.read().await.contains_key(node_id) {
         return;
     }
     if node_id == state.iroh.node_id() {
@@ -1092,9 +1105,8 @@ pub async fn save_known_peers(state: &Arc<AppState>) {
             })
             .collect::<Vec<_>>()
     };
-    if peers.is_empty() {
-        return;
-    }
+    // v2.3 修复：peers 为空也必须落盘写 "[]"，否则残留旧的 known_peers.json，
+    // 重启后 `load_known_peers` 会把已拉黑/已退组的设备又读回来。
     let path = state.dirs.root.join("known_peers.json");
     if let Ok(s) = serde_json::to_string_pretty(&peers) {
         let _ = tokio::fs::write(&path, s).await;
@@ -1162,6 +1174,90 @@ pub async fn reset_peers_impl(state: &Arc<AppState>, full: bool) -> usize {
     cleared
 }
 
+/// 退出当前组并生成新组码（v2.3）：清空所有对端 + known_peers.json + 换新组码写配置。
+/// 返回新组码。调用方（API 层）随后触发自重启以应用新 token。
+pub async fn leave_group(state: &Arc<AppState>) -> String {
+    {
+        let mut lock = state.peers.write().await;
+        lock.clear();
+    }
+    let _ = tokio::fs::write(state.dirs.root.join("known_peers.json"), "[]\n").await;
+    let new_code = crate::gen_group_code();
+    crate::save_group_code(&state.dirs.root, &new_code);
+    tracing::info!("[group] 退出当前组，已生成新组码 {new_code}（重启后生效）");
+    new_code
+}
+
+/// 加入指定组码（v2.3）：写入配置并清空旧对端。空码则自动生成一个。返回最终组码。
+pub async fn join_group(state: &Arc<AppState>, code: &str) -> String {
+    let code = code.trim().to_string();
+    let code = if code.is_empty() {
+        crate::gen_group_code()
+    } else {
+        code
+    };
+    {
+        let mut lock = state.peers.write().await;
+        lock.clear();
+    }
+    let _ = tokio::fs::write(state.dirs.root.join("known_peers.json"), "[]\n").await;
+    crate::save_group_code(&state.dirs.root, &code);
+    tracing::info!("[group] 加入组 {code}（重启后生效）");
+    code
+}
+
+/// 单向拉黑某设备（v2.3）：加入黑名单 + 从 peers / known_peers 移除，即时生效、无需重启。
+/// 返回是否实际拉黑（false = 已在黑名单）。
+pub async fn block_peer(state: &Arc<AppState>, node_id: &str) -> bool {
+    if node_id.is_empty() {
+        return false;
+    }
+    let device = {
+        let peers = state.peers.read().await;
+        peers
+            .get(node_id)
+            .map(|p| p.device.clone())
+            .unwrap_or_default()
+    };
+    let added = {
+        let mut blocked = state.blocked.write().await;
+        if blocked.contains_key(node_id) {
+            false
+        } else {
+            blocked.insert(node_id.to_string(), device);
+            true
+        }
+    };
+    if added {
+        {
+            let mut peers = state.peers.write().await;
+            peers.remove(node_id);
+        }
+        let snapshot = state.blocked.read().await.clone();
+        crate::save_blocked(&state.dirs.root, &snapshot);
+        save_known_peers(state).await;
+        tracing::info!("[peer] 已拉黑设备 {}", &node_id[..node_id.len().min(8)]);
+    }
+    added
+}
+
+/// 解除拉黑（v2.3）：移出黑名单，设备下次被发现即可重新连接。返回是否实际移除。
+pub async fn unblock_peer(state: &Arc<AppState>, node_id: &str) -> bool {
+    if node_id.is_empty() {
+        return false;
+    }
+    let removed = {
+        let mut blocked = state.blocked.write().await;
+        blocked.remove(node_id).is_some()
+    };
+    if removed {
+        let snapshot = state.blocked.read().await.clone();
+        crate::save_blocked(&state.dirs.root, &snapshot);
+        tracing::info!("[peer] 已解除拉黑设备 {}", &node_id[..node_id.len().min(8)]);
+    }
+    removed
+}
+
 /// 启动时加载已知设备并尝试重连。
 pub async fn load_known_peers(state: &Arc<AppState>) {
     let path = state.dirs.root.join("known_peers.json");
@@ -1193,9 +1289,14 @@ pub async fn load_known_peers(state: &Arc<AppState>) {
     };
     // 先把 pairing_code 等元数据补回到 peers 表（即使复连失败，跨网暗号查找也能工作）
     {
+        let blocked = state.blocked.read().await;
         let mut lock = state.peers.write().await;
         for p in &peers {
             if p.node_id.is_empty() {
+                continue;
+            }
+            // v2.3：跳过被拉黑的设备，避免重启后又被加回
+            if blocked.contains_key(&p.node_id) {
                 continue;
             }
             if let Some(existing) = lock.get_mut(&p.node_id) {
@@ -1224,6 +1325,10 @@ pub async fn load_known_peers(state: &Arc<AppState>) {
     for p in &peers {
         if state.shutdown.is_cancelled() {
             return;
+        }
+        // v2.3：跳过被拉黑的设备，不发起任何复连
+        if !p.node_id.is_empty() && state.blocked.read().await.contains_key(&p.node_id) {
+            continue;
         }
         // v2.0 优先：仅凭 NodeId 经 iroh 跨网复连；失败再回退 TCP（同网旧设备）。
         if !p.node_id.is_empty() {
