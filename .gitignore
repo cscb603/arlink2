@@ -1,6 +1,7 @@
 /target
 /dist-win
 /dist-final
+/dist-v2.3.2
 *.zip
 .DS_Store
 __pycache__/

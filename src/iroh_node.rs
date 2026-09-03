@@ -231,6 +231,12 @@ impl ProtocolHandler for MsgHandler {
             return Ok(());
         };
 
+        // v2.3.2 彻底拉黑：来自被拉黑 node_id 的入站连接直接丢弃（不 accept_bi、不读帧）。
+        if state.blocked.read().await.contains_key(&remote.to_string()) {
+            tracing::warn!("[iroh:arlink-msg] 来自被拉黑设备 {remote} 的入站连接，丢弃");
+            return Ok(());
+        }
+
         // 接受对端发起的双向流（发送端 open_bi 与此配对）。
         let (mut send, mut recv) = connection.accept_bi().await?;
 
@@ -399,6 +405,12 @@ impl ProtocolHandler for FileHandler {
             return Ok(());
         };
 
+        // v2.3.2 彻底拉黑：来自被拉黑 node_id 的入站连接直接丢弃，分片不落盘。
+        if state.blocked.read().await.contains_key(&remote.to_string()) {
+            tracing::warn!("[iroh:arlink-file] 来自被拉黑设备 {remote} 的入站连接，丢弃");
+            return Ok(());
+        }
+
         // 接受对端发起的双向流，并合成单一双工对象。
         let (send, recv) = connection.accept_bi().await?;
         let mut duplex = tokio::io::join(recv, send);
@@ -468,6 +480,12 @@ impl ProtocolHandler for AiHandler {
             tracing::warn!("[iroh:arlink-ai] AppState 未就绪，丢弃来自 {remote} 的入站连接");
             return Ok(());
         };
+
+        // v2.3.2 彻底拉黑：来自被拉黑 node_id 的入站 AI 帧直接丢弃。
+        if state.blocked.read().await.contains_key(&remote.to_string()) {
+            tracing::warn!("[iroh:arlink-ai] 来自被拉黑设备 {remote} 的入站连接，丢弃");
+            return Ok(());
+        }
 
         let (mut send, mut recv) = connection.accept_bi().await?;
 

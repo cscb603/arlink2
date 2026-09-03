@@ -2,22 +2,34 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>ARLink</string>
-  <key>CFBundleDisplayName</key><string>ARLink</string>
-  <key>CFBundleIdentifier</key><string>com.xtap.arlink2</string>
-  <key>CFBundleVersion</key><string>1.0.0</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleExecutable</key><string>arlink</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>CFBundleGetInfoString</key><string>ARLink v2 — iroh 加密 P2P 跨网中继</string>
-  <key>CFBundleIconFile</key><string>arlink</string>
-  <key>NSHumanReadableCopyright</key><string>© 2026 星TAP · XTAP 出品</string>
-  <key>NSAppTransportSecurity</key>
-  <dict>
-    <key>NSAllowsArbitraryLoadsInWebContent</key>
-    <true/>
-  </dict>
+	<key>CFBundleDisplayName</key>
+	<string>ARLink</string>
+	<key>CFBundleExecutable</key>
+	<string>arlink</string>
+	<key>CFBundleGetInfoString</key>
+	<string>ARLink v2.3.1 — iroh 加密 P2P 跨网中继</string>
+	<key>CFBundleIconFile</key>
+	<string>arlink</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.xtap.arlink2</string>
+	<key>CFBundleName</key>
+	<string>ARLink</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.3.1</string>
+	<key>CFBundleVersion</key>
+	<string>2.3.1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 星TAP · XTAP 出品</string>
 </dict>
 </plist>

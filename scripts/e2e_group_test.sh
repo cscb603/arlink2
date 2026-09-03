@@ -9,6 +9,11 @@ HOME_DIR=/tmp/arlink-e2e
 API=9221
 TOK=arlink-xtap-2026   # 默认组 token
 
+# 让 curl 直连 127.0.0.1，不经任何本地/全局代理（沙箱会注入 HTTP_PROXY，
+# 否则 curl 会把 localhost 走代理 → "upstream connect failed" / 空响应，造成偶发误报）。
+# --retry-connrefused 处理冷启动端口刚起、首个请求偶发 reset/refused 的竞态。
+_C="curl -s --noproxy '*' --max-time 5 --retry-connrefused"
+
 pass=0; fail=0
 chk() { # chk "描述" "实际" "期望"
   if [ "$2" = "$3" ]; then echo "  ✅ $1"; pass=$((pass+1));
@@ -16,8 +21,20 @@ chk() { # chk "描述" "实际" "期望"
 }
 # $1 形如 "/api/x?a=1"（可能已带 query），自动选 ? 或 & 拼接 token
 _q() { case "$1" in *\?*) echo "$1&token=$TOK";; *) echo "$1?token=$TOK";; esac; }
-get()  { curl -s --max-time 5 "http://127.0.0.1:${API}$(_q "$1")"; }
-post() { curl -s --max-time 5 -X POST "http://127.0.0.1:${API}$(_q "$1")"; }
+get()  { $_C "http://127.0.0.1:${API}$(_q "$1")"; }
+post() { $_C -X POST "http://127.0.0.1:${API}$(_q "$1")"; }
+# 等待服务就绪并对 group/info 做短重试——/api/health 可能先于组配置/首个请求就绪返回 200，
+# 冷启动端口刚起时首个请求偶发空响应(reset/refused)。以 group/info 返回合法 JSON 为准。
+# 参数 $1 为超时迭代次数（默认 60）。
+wait_api() {
+  local tries="${1:-60}"
+  for i in $(seq 1 "$tries"); do
+    r=$($_C "http://127.0.0.1:${API}/api/group/info?token=$TOK" 2>/dev/null)
+    echo "$r" | grep -q '"group_code"' && return 0
+    sleep 0.5
+  done
+  return 1
+}
 
 echo "🧪 ARLink2 v2.3.2 组管理/拉黑 端到端测试"
 echo "────────────────────────────────────────"
@@ -33,11 +50,7 @@ echo "▶ 启动隔离实例（ARLINK_HOME=$HOME_DIR, api=${API}）"
 ARLINK_HOME="$HOME_DIR" "$BIN" --agent-link --api-port $API --tcp-port 9120 >/tmp/arlink-e2e.log 2>&1 &
 PID=$!
 # 等待服务就绪
-for i in $(seq 1 40); do
-  curl -s --max-time 2 "http://127.0.0.1:${API}/api/health" >/dev/null 2>&1 && break
-  sleep 0.5
-done
-curl -s --max-time 2 "http://127.0.0.1:${API}/api/health" >/dev/null 2>&1 \
+wait_api \
   || { echo "❌ 服务未起来，日志："; tail -20 /tmp/arlink-e2e.log; kill $PID 2>/dev/null; exit 1; }
 echo "  ✓ 服务已就绪"
 
@@ -71,16 +84,13 @@ chk "配置内容正确" "$(python3 -c "import json;print(json.load(open('$HOME_
 
 # 等自重启（旧进程 exit(0)，新进程拉起）
 sleep 3
-for i in $(seq 1 40); do
-  curl -s --max-time 2 "http://127.0.0.1:${API}/api/health" >/dev/null 2>&1 && break
-  sleep 0.5
-done
-curl -s --max-time 2 "http://127.0.0.1:${API}/api/health" >/dev/null 2>&1 \
+# 自重启后走新组码：用新 token 判定就绪（旧 token 此时应已失效，等待/探测都无效）
+TOK=TESTGP
+wait_api \
   || { echo "  ❌ 自重启后服务未恢复"; tail -20 /tmp/arlink-e2e.log; }
-
-# 重启后旧 token 应失效、新 token 生效
-chk "重启后旧 token 已失效" "$(curl -s --max-time 3 "http://127.0.0.1:${API}/api/peers?token=$TOK")" "Token 鉴权失败"
-TOK=TESTGP     # 切换到新组 token
+# 为复验旧 token 失效，临时切回旧值再查
+OLD_TOK=arlink-xtap-2026
+chk "重启后旧 token 已失效" "$($_C "http://127.0.0.1:${API}/api/peers?token=$OLD_TOK")" "Token 鉴权失败"
 r=$(get "/api/group/info")
 chk "重启后 group_code=TESTGP" "$(echo "$r" | python3 -c 'import sys,json;print(json.load(sys.stdin)["group_code"])' 2>/dev/null)" "TESTGP"
 chk "重启后 is_default=false"  "$(echo "$r" | python3 -c 'import sys,json;print(str(json.load(sys.stdin)["is_default"]).lower())' 2>/dev/null)" "false"

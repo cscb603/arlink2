@@ -1,14 +1,21 @@
-# ARLink v2 — AI / 开发者使用指南
+# ARLink v2.3 — AI / 开发者使用指南
 
-> 版本：v2.0（Mac / Windows 双端，Rust + iroh P2P）。
+> 版本：v2.3（截至 2026-09-02）。
+> - 桌面端（Mac / Windows）：协议一致，当前发布版 **v2.3.1**（版本对齐，功能同 v2.2.6），本轮无功能变更。
+> - 安卓端（App）：**v2.3.1**，新增「收到图片自动进系统相册」。
+> - 三端互通、HTTP / MCP API 协议完全一致（见下文）；仅安卓端多了系统媒体库扫描这一端内行为。
 > 本文件是给 AI 工具（如 WorkBuddy）和开发者消费的可执行契约，不是宣传稿。
 
 ---
 
 ## 1. 这是什么
 
-ARLink 让两台电脑（Mac ↔ Windows，同 WiFi 或跨网）之间**点对点加密**传消息、发文件、并开放 AI 双向通道。
+ARLink 让多台设备（**Mac ↔ Windows ↔ Android** 手机，同 WiFi 或跨网）之间**点对点加密**传消息、发文件、并开放 AI 双向通道。
 对端发现走 mDNS（同网）+ iroh 配对码（跨网穿 NAT）；传输走 iroh QUIC 或 TCP 8120 兜底。
+
+> 注意：下方端口 / HTTP / MCP 接口描述的是**桌面端（Mac / Windows）**的对外接口。
+> 安卓 App 把同一套 Rust 核心跑在应用内，AI 接口是 WebView JS 桥（`window.ARLinkAndroid`，如 `scanMedia(path)`），
+> 不对外暴露 localhost 端口；其收件箱与桌面端一致（见 §11）。
 
 ---
 
@@ -96,6 +103,7 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | POST | `/api/send` | 发送本地文件**或文件夹**（按路径入队；目录自动 tar 归档，接收端自动解包还原为文件夹） | `path`, `to?`, `compress_force?` |
 | POST | `/api/upload` | 浏览器拖拽上传（原始字节，≤2GB） | `?name=文件名&to=设备` |
 | POST | `/api/message` | 发文本消息 | `to`, `text` |
+| POST | `/api/broadcast` | 📢 **v2.2** 群发消息给所有在线设备 | `text` |
 | POST | `/api/ai/send` | **AI 双向通道**：发任意 JSON 给对端 AI | `to`, `data` |
 | GET  | `/api/ai/inbox` | AI 增量收件箱 | `since` |
 | GET  | `/api/network/speed` | 实时网速快照 | — |
@@ -111,6 +119,10 @@ B 机处理后 `POST /api/ai/send` 回 A 机。全程经 ARLink 加密管道，�
 | POST | `/api/reveal` | 在文件管理器定位文件（仅限 ARLink 数据目录内） | `path` |
 | GET  | `/api/inbox/file/:msg_id` | 取收件箱文件字节（图片内联显示） | `msg_id` |
 | GET  | `/events` | SSE 事件流（含 `ai_message` / peer 更新） | — |
+| v2.2 新增 ||||
+| GET/POST | `/api/schedule` | 📅 获取/添加定时消息 | GET 返回列表；POST `{at: "HH:MM", repeat: "Daily"/"once", text}` |
+| DELETE | `/api/schedule/:id` | 📅 删除定时消息 | id 在路径中 |
+| GET  | `/api/network/speed` | ⚡ 实时网速 (MB/s) | — |
 
 > WebUI 首页 `/` 与 `/index.html` 免 Token（由中间件处理），供浏览器直接打开。
 
@@ -136,7 +148,24 @@ arlink ai alias  --key <device_key>             # 查设备别名
 
 ---
 
-## 9. 常见问题
+## 9. v2.2 新功能
+
+- **📢 群聊广播**：`POST /api/broadcast {text: "..."}`  一键发消息给所有在线设备
+- **⏰ 定时消息**：`POST /api/schedule {at: "09:00", repeat: "Daily", text: "..."}` WebUI ⏰ 按钮
+- **📊 进度条**：发送大文件时底部显示实时进度
+- **⌨️ 剪贴板**：macOS 内置 Edit 菜单（Cmd+C/V/A），Windows 用 Ctrl+C/V
+- **📁 拖拽文件夹**：整个文件夹拖进来自动打包发送
+- **🔍 本机 IP**：连接面板显示本机局域网 IP
+
+## 9.5 v2.3.x 变更（2026-08 ~ 09）
+
+- **v2.3.0（安卓端）**：收件箱从「来源设备 / 日期」多层子目录改为**扁平**落盘（`下载/ARLink/` 根），与桌面端行为一致；并新增「打开文件夹 / 打开文件」按钮。
+- **v2.3.1（安卓端）**：收到**图片**后自动调用系统媒体库扫描（`MediaScannerConnection`），图片直接进手机系统相册（小米图库聚合成「ARLink」相册），文档/视频/其他格式原样不动。
+  - 这是**安卓端专属**行为（桌面端 Mac/Win 没有「系统相册」概念，无需也不做此通知）。
+  - 桌面端（Mac/Win）在 v2.3.x **无任何功能变更**，当前发布版 **v2.3.1**（版本对齐，功能同 v2.2.6），与安卓端可正常互传。
+- **三端协议**：HTTP / MCP API、邀请 / 配对码、P2P 传输逻辑三端完全一致，本轮未改动。
+
+## 10. 常见问题
 
 - **连不上？** 确认双方都开了 ARLink；同网自动发现，跨网用配对码（不是 IP）。
 - **列表出现连不上的假设备？** 点 WebUI「♻️ 重置连接」（或 `POST /api/reset`），会清空死节点重新发现。
@@ -147,9 +176,13 @@ arlink ai alias  --key <device_key>             # 查设备别名
 
 ---
 
-## 10. 数据目录
+## 11. 数据目录
 
-默认 `~/.arlink/`（Mac / Linux）或 `C:\Users\你的用户名\.arlink\`（Windows）：
-- `known_peers.json` — 已知设备记忆（`/api/reset` 会清空它）
-- `aliases.json` — 设备别名
-- 收件箱文件 — 收到的文件落在此目录下，可在收件箱点「在文件管理器中显示」定位
+- **配置 / 状态目录** `~/.arlink/`（Mac / Linux）或 `C:\Users\你的用户名\.arlink\`（Windows）：
+  - `known_peers.json` — 已知设备记忆（`/api/reset` 会清空它）
+  - `aliases.json` — 设备别名
+  - `node_secret.key` — 本机身份密钥（整包复制会导致两机 node_id 撞车，用 `/api/reset?identity=1` 换新）
+- **收件箱（收到的文件）** 在 **`~/Downloads/ARLink/`**（Mac / Linux）或 `C:\Users\你的用户名\Downloads\ARLink\`（Windows）：
+  - **扁平存放**：所有收到的文件 / 文件夹直接落在 `ARLink/` 根，**没有「来源设备」「日期」子目录**（v2.3.0 起安卓端也改为扁平，与桌面端一致）。
+  - 重名自动加序号：`照片.png` → `照片 (1).png` → `照片 (2).png`，不覆盖。
+  - 在 WebUI 收件箱点「在文件管理器中显示」即定位到该路径。

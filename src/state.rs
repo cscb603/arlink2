@@ -261,7 +261,8 @@ impl AppState {
     /// 3. 再回退按设备名匹配（旧版 UI / 命令行 `--to mac` 兼容）。
     pub async fn resolve_target(&self, to: &str) -> Option<PeerInfo> {
         let peers = self.peers.read().await;
-        pick_target(&peers, to)
+        let blocked = self.blocked.read().await;
+        pick_target(&peers, &blocked, to)
     }
 
     /// 当前是否为低速网络（< 10 MB/s，§2.3 强制压缩）。
@@ -276,23 +277,30 @@ impl AppState {
 /// iroh 仅凭 NodeId 即可跨网重连，真离线由 connect 超时判定。否则心跳瞬时
 /// 抖动（公共中继拥塞等）会让发送硬失败（Phase 5 冒烟实测踩坑）。
 /// 优先级：在线者优先；同为可拨号时按 key() 精确匹配 > 设备名匹配。
-fn pick_target(peers: &HashMap<String, PeerInfo>, to: &str) -> Option<PeerInfo> {
-    let dialable = |p: &&PeerInfo| p.token_ok && (p.online || !p.node_id.is_empty());
+fn pick_target(
+    peers: &HashMap<String, PeerInfo>,
+    blocked: &HashMap<String, String>,
+    to: &str,
+) -> Option<PeerInfo> {
+    // v2.3.2 彻底拉黑：任何被拉黑的 node_id 一律不作为发送目标（出站全堵）。
+    let not_blocked = |p: &PeerInfo| p.node_id.is_empty() || !blocked.contains_key(&p.node_id);
+    let dialable =
+        |p: &&PeerInfo| p.token_ok && not_blocked(p) && (p.online || !p.node_id.is_empty());
     if to.is_empty() {
         return peers
             .values()
-            .find(|p| p.online && p.token_ok)
+            .find(|p| p.online && p.token_ok && not_blocked(p))
             .or_else(|| peers.values().find(dialable))
             .cloned();
     }
     peers
         .values()
-        .find(|p| p.key() == to && p.online && p.token_ok)
+        .find(|p| p.key() == to && p.online && p.token_ok && not_blocked(p))
         .or_else(|| peers.values().find(|p| p.key() == to && dialable(p)))
         .or_else(|| {
             peers
                 .values()
-                .find(|p| p.device == to && p.online && p.token_ok)
+                .find(|p| p.device == to && p.online && p.token_ok && not_blocked(p))
         })
         .or_else(|| peers.values().find(|p| p.device == to && dialable(p)))
         .cloned()
@@ -343,9 +351,10 @@ mod tests {
         p.online = false; // 心跳标离线
         peers.insert(p.key(), p);
         // 按设备名 / 按 NodeId / 空 to 三种寻址均应命中
-        assert!(pick_target(&peers, "winB").is_some());
-        assert!(pick_target(&peers, "node_xyz").is_some());
-        assert!(pick_target(&peers, "").is_some());
+        let empty_blocked = HashMap::new();
+        assert!(pick_target(&peers, &empty_blocked, "winB").is_some());
+        assert!(pick_target(&peers, &empty_blocked, "node_xyz").is_some());
+        assert!(pick_target(&peers, &empty_blocked, "").is_some());
     }
 
     #[test]
@@ -356,8 +365,9 @@ mod tests {
         p.device = "lanOnly".into();
         p.online = false;
         peers.insert(p.key(), p);
-        assert!(pick_target(&peers, "lanOnly").is_none());
-        assert!(pick_target(&peers, "").is_none());
+        let empty_blocked = HashMap::new();
+        assert!(pick_target(&peers, &empty_blocked, "lanOnly").is_none());
+        assert!(pick_target(&peers, &empty_blocked, "").is_none());
     }
 
     #[test]
@@ -371,8 +381,25 @@ mod tests {
         on.device = "same".into();
         peers.insert(off.key(), off);
         peers.insert(on.key(), on);
-        let got = pick_target(&peers, "same").expect("应命中");
+        let empty_blocked = HashMap::new();
+        let got = pick_target(&peers, &empty_blocked, "same").expect("应命中");
         assert_eq!(got.node_id, "node_on");
+    }
+
+    #[test]
+    fn pick_target_rejects_blocked_peer() {
+        // v2.3.2 彻底拉黑：被拉黑的 node_id 不作为发送目标（出站全堵）。
+        let mut peers = HashMap::new();
+        let mut p = peer("0.0.0.0", 0, "node_bad");
+        p.device = "bad".into();
+        p.online = true;
+        peers.insert(p.key(), p);
+        let mut blocked = HashMap::new();
+        blocked.insert("node_bad".to_string(), "bad".to_string());
+        // 按设备名 / 按 NodeId / 空 to 三种寻址均不应命中
+        assert!(pick_target(&peers, &blocked, "bad").is_none());
+        assert!(pick_target(&peers, &blocked, "node_bad").is_none());
+        assert!(pick_target(&peers, &blocked, "").is_none());
     }
 
     #[test]

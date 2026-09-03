@@ -46,12 +46,12 @@ ARLink 不只是给"人"用——它开放了 **MCP 服务（端口 8222）**，
 | `ARLink-Mac-v2.2.6-release.zip` | macOS 11+ (Apple Silicon / Intel) | ARLink.app + 首次打开必看 + 使用说明 + AI接入说明 |
 | `ARLink-Win-v2.2.6-release.zip` | Windows 10+ (x64) | arlink2.exe（单文件自包含）+ 首次打开必看 + 说明 |
 | `ARLink-Android-v2.2.6-release.apk` | Android 8+ (arm64-v8a) | 手机端 APK（无键盘，选文件/图片发送） |
-| `ARLink-源码-2.2.6.zip` | 源码 | git archive 完整源码（含构建说明，可自行编译） |
+| `ARLink-source-2.2.6.zip` | 源码 | git archive 完整源码（含构建说明，可自行编译） |
 
 ## 🔗 蓝奏云下载（国内加速）
 - Windows：https://wwbfk.lanzoub.com/iEC0u45clzad
 - Mac：https://wwbfk.lanzoub.com/iQePN45clz7a
-- 安卓：见公众号菜单 / 留言获取
+- 安卓：https://wwbfk.lanzoub.com/iUYrA45cr3sf
 
 ---
 **星TAP 实验室 · 出品** | 永久免费 · 点对点加密 · 三端互通

@@ -106,6 +106,32 @@ async fn handle_conn(
             tracing::warn!("来自 {peer_addr} 的连接 Token 不匹配，断开");
             break;
         }
+
+        // v2.3.2 彻底拉黑：用帧内 node_id（发送端已随帧上报）或 IP 反查 peers 判断是否被拉黑。
+        // 两种路径任命中即丢弃本帧（不入库、不回执、不断连接持续读到 EOF）。
+        let sender_nid = env.node_id.clone().unwrap_or_default();
+        let blocked_sender = if !sender_nid.is_empty() {
+            state.blocked.read().await.contains_key(&sender_nid)
+        } else {
+            // TCP 帧无 node_id（旧版对端/极早期帧）：退回按 IP 在 peers 表反查 node_id。
+            let ip = peer_addr.ip().to_string();
+            let found = {
+                let peers = state.peers.read().await;
+                peers
+                    .values()
+                    .find(|p| p.ip.to_string() == ip)
+                    .map(|p| p.node_id.clone())
+            };
+            match found {
+                Some(nid) if !nid.is_empty() => state.blocked.read().await.contains_key(&nid),
+                _ => false,
+            }
+        };
+        if blocked_sender {
+            tracing::warn!("来自 {peer_addr} 的连接来自被拉黑设备，丢弃帧");
+            break;
+        }
+
         match env.kind {
             MsgType::Hello | MsgType::Ping => {
                 let mut ack =
@@ -916,6 +942,9 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
         .await
         .with_context(|| format!("无可用对端（to={}）", task.to))?;
 
+    // v2.3.2 彻底拉黑：本端固定 node_id，随每个出站帧上报，供接收端识别 sender 并做 blocked 拦截
+    let sender_nid = state.iroh.node_id().to_string();
+
     let path = &task.path;
     let meta = tokio::fs::metadata(path)
         .await
@@ -1051,6 +1080,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
     probe.filename = Some(filename.clone());
     probe.size = size;
     probe.total_chunks = total;
+    probe.node_id = Some(sender_nid.clone());
     write_frame(&mut stream, &probe, &[]).await?;
     let (resume_resp, _) = read_frame(&mut stream).await?;
     let (send_msg_id, missing) = match resume_resp.kind {
@@ -1119,7 +1149,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
             timestamp: 0,
             text: None,
             extra: None,
-            node_id: None,
+            node_id: Some(sender_nid.clone()),
         };
 
         let mut handles = Vec::new();
@@ -1142,6 +1172,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
             let sent_c = Arc::clone(&sent);
             let compress_c = compress;
             let done_env_c = done_env.clone();
+            let sender_nid_c = sender_nid.clone();
 
             handles.push(tokio::spawn(async move {
                 let (s, r) = conn_c.open_bi().await.context("并行流 open_bi 失败")?;
@@ -1182,7 +1213,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
                         timestamp: chrono::Utc::now().timestamp(),
                         text: None,
                         extra: None,
-                        node_id: None,
+                        node_id: Some(sender_nid_c.clone()),
                     };
                     write_frame(&mut duplex, &env, &payload).await?;
                     sent_c.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
@@ -1246,7 +1277,7 @@ pub async fn send_file(state: &Arc<AppState>, task: &TransferTask) -> Result<()>
                 timestamp: chrono::Utc::now().timestamp(),
                 text: None,
                 extra: None,
-                node_id: None,
+                node_id: Some(sender_nid.clone()),
             };
             let t0 = Instant::now();
             write_frame(&mut stream, &env, &payload).await?;
@@ -1320,6 +1351,7 @@ async fn probe_peer_need(state: &Arc<AppState>, peer: &PeerInfo, hash: &str) -> 
         &state.token_hash,
     );
     env.blake3 = Some(hash.to_string());
+    env.node_id = Some(state.iroh.node_id().to_string());
     write_frame(&mut send, &env, &[]).await?;
     send.finish().context("iroh send.finish 失败")?;
     let (resp, _) = read_frame(&mut recv).await?;
@@ -1425,6 +1457,7 @@ pub async fn send_message(state: &Arc<AppState>, to: &str, text: &str) -> Result
         &state.token_hash,
     );
     env.text = Some(text.to_string());
+    env.node_id = Some(state.iroh.node_id().to_string());
     write_frame(&mut stream, &env, &[]).await?;
     stream.finish().await.ok();
 
@@ -1561,6 +1594,7 @@ pub async fn send_group_message(state: &Arc<AppState>, to: &str, text: &str) -> 
         &state.token_hash,
     );
     env.text = Some(text.to_string());
+    env.node_id = Some(state.iroh.node_id().to_string());
     write_frame(&mut stream, &env, &[]).await?;
     stream.finish().await.ok();
 
@@ -1606,6 +1640,7 @@ pub async fn send_ai(state: &Arc<AppState>, to: &str, data: serde_json::Value) -
 
     let mut env = Envelope::control(MsgType::Ai, &state.device, &peer.device, &state.token_hash);
     env.extra = Some(data);
+    env.node_id = Some(state.iroh.node_id().to_string());
     let msg_id = env.msg_id.clone();
     write_frame(&mut send, &env, &[]).await?;
     send.finish().context("iroh send.finish 失败")?;
@@ -1642,6 +1677,7 @@ pub async fn send_snapshot(state: &Arc<AppState>, to: &str, snap: serde_json::Va
         &state.token_hash,
     );
     env.extra = Some(snap);
+    env.node_id = Some(state.iroh.node_id().to_string());
     write_frame(&mut send, &env, &[]).await?;
     send.finish().context("iroh send.finish 失败")?;
     let _ = read_frame(&mut recv).await?;
@@ -1721,6 +1757,7 @@ pub async fn run_speed_probe(state: Arc<AppState>) {
                 &state.token_hash,
             );
             env.pipe_level = PipeLevel::Control as u8;
+            env.node_id = Some(state.iroh.node_id().to_string());
             if write_frame(&mut send, &env, &payload).await.is_err() {
                 continue;
             }
