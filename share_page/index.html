@@ -100,6 +100,33 @@ figcaption{margin-top:10px;font-size:.82rem;color:var(--muted);line-height:1.6}
   font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;min-width:96px}
 .send:disabled{opacity:.55}
 .timing{font-size:.8rem;color:var(--muted);margin-left:auto}
+
+/* 收尾下载区：三端直链，浅底单主轴 */
+.t-dl{background:#EEF4FA}
+.dl-list{display:flex;flex-direction:column;gap:12px;margin:28px 0 0}
+.dl-item{display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:18px 20px;background:#fff;border:1px solid var(--line);border-radius:12px;
+  text-decoration:none;color:var(--ink);min-height:66px}
+.dl-item:hover,.dl-item:active{border-color:var(--blue);background:var(--blue-pale)}
+.dl-name{font-size:1.02rem;font-weight:700;line-height:1.4}
+.dl-sub{font-size:.78rem;color:var(--muted);margin-top:3px;line-height:1.5}
+.dl-btn{flex:none;font-size:.9rem;font-weight:700;color:#fff;background:var(--blue);
+  border-radius:8px;padding:9px 16px;white-space:nowrap}
+.dl-note{font-size:.84rem;color:var(--ink2);line-height:1.7;margin:22px 0 0}
+details.sha{margin-top:22px;font-size:.74rem;color:var(--muted)}
+details.sha summary{cursor:pointer;color:var(--blue);font-weight:600}
+details.sha code{display:block;margin-top:8px;overflow-wrap:anywhere;line-height:1.6;font-size:.68rem}
+
+.qa{margin-top:24px}
+.qa details{background:#fff;border:1px solid var(--line);border-radius:12px;margin-top:10px;overflow:hidden}
+.qa summary{padding:15px 18px;font-size:.95rem;font-weight:700;cursor:pointer;color:var(--ink);list-style:none}
+.qa summary::-webkit-details-marker{display:none}
+.qa summary::before{content:"＋";color:var(--blue);font-weight:800;margin-right:10px}
+.qa details[open] summary::before{content:"－"}
+.qa .ans{padding:0 18px 16px;font-size:.87rem;color:var(--ink2);line-height:1.8;border-top:1px solid var(--line);padding-top:14px}
+.qa .ans p{margin:0 0 10px;font-size:.87rem}
+.qa .ans p:last-child{margin-bottom:0}
+.ai-tip{margin-top:18px;padding:16px 18px;background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:12px;font-size:.87rem;color:var(--ink2);line-height:1.75}
 </style>
 </head>
 <body>
@@ -172,6 +199,54 @@ figcaption{margin-top:10px;font-size:.82rem;color:var(--muted);line-height:1.6}
   <p class="dim">— 星大 · 合肥 · 2026.12.31</p>
 </section>
 
+
+
+<!-- 收尾：三端直接下载 + 打不开怎么办 -->
+<section class="sec t-dl">
+  <h2>下载，装上就能用</h2>
+  <p>三端都有，选自己那台就行。第一次连，在两台设备上各认一下对方，之后就不用再管。</p>
+  <div class="dl-list">
+    <a class="dl-item" href="download/ARLink-Android-v2.5.8-release.apk" download>
+      <div><div class="dl-name">安卓手机</div><div class="dl-sub">APK · 30 MB · Android 8 以上</div></div>
+      <span class="dl-btn">下载</span>
+    </a>
+    <a class="dl-item" href="download/ARLink2-v2.5.8-Mac.zip" download>
+      <div><div class="dl-name">Mac</div><div class="dl-sub">ZIP · 11 MB · 解压后拖进应用程序</div></div>
+      <span class="dl-btn">下载</span>
+    </a>
+    <a class="dl-item" href="download/ARLink2-v2.5.8-Win.zip" download>
+      <div><div class="dl-name">Windows</div><div class="dl-sub">ZIP · 10 MB · 解压后双击 exe</div></div>
+      <span class="dl-btn">下载</span>
+    </a>
+  </div>
+
+  <div class="qa">
+    <details>
+      <summary>装的时候弹窗、双击打不开？点开看</summary>
+      <div class="ans">
+        <p><strong>安卓：</strong>提示「未知来源」就点允许；华为、小米如果拦了，去设置里关一下「纯净模式」或「安装验证」。装完第一次打不开，重启一下手机再试。</p>
+        <p><strong>Mac：</strong>提示「已损坏，无法打开」不是坏了。右键 ARLink.app → 选「打开」→ 弹窗里再点「打开」，之后就能正常双击。</p>
+        <p><strong>Windows：</strong>出现「Windows 保护了你的电脑」，点「更多信息」→「仍要运行」。记得先把 ZIP 解压出来，别在压缩包里直接双击。</p>
+      </div>
+    </details>
+    <details>
+      <summary>两个设备连不上、看不到对方？</summary>
+      <div class="ans">
+        <p>先确认连的是同一个 WiFi（手机别开着流量加速或 AP 隔离），再确认两边都装了 v2.5.8、设备名点一下选中了。还不行就把两台设备重启一次。</p>
+      </div>
+    </details>
+    <details>
+      <summary>校验文件（SHA256）</summary>
+      <div class="ans">
+        <code style="display:block;overflow-wrap:anywhere;line-height:1.7">Android APK · cb82f4b0e080c51b8228396c2c64ee8a258b6afb4862d10f381591bb7d401f38</code>
+        <code style="display:block;overflow-wrap:anywhere;line-height:1.7">Mac ZIP · cec041c3bc1fbd26cf8732eb21e57a5e8e680a746f6d6bbdb26906d3192034fc</code>
+        <code style="display:block;overflow-wrap:anywhere;line-height:1.7">Win ZIP · bbf5ca08b346fb9496fe143c48be06cf8d0774e720e0d738d3f04ac61bf4f0e5</code>
+      </div>
+    </details>
+  </div>
+
+  <div class="ai-tip">电脑上不会装，把上面这段提示连同系统版本发给 AI，让它一步步带你弄。手机上得自己点一下「允许」「确认」，AI 替不了。</div>
+</section>
 
 <!-- 扫码区：海报式介绍图，可长按保存 -->
 <section class="sec t-qr">
