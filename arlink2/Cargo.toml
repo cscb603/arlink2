@@ -1,0 +1,109 @@
+# ARLink v2.2 — iroh 加密 P2P 中继工具（可跨网）
+# 独立 crate；以 path 依赖复用 core_lib 的 path + mcp feature
+#
+# 双 target 架构：
+#   [lib]  — src/lib.rs，编译为 cdylib（Android .so）+ rlib（桌面 bin 引用）
+#   [[bin]] — src/main.rs，桌面端可执行文件，仅 desktop feature 下编译
+[package]
+name = "arlink2"
+version = "2.5.8"
+edition = "2024"
+description = "iroh 加密 P2P 中继：Win/Mac/Android 跨网 HTTP API 互通文件/消息/快照"
+
+# ── 双 target ──────────────────────────────────────────────
+[lib]
+name = "arlink2"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "arlink2"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+# 复用基座：仅 path + mcp feature
+core_lib = { path = "../libs/core_lib", default-features = false, features = ["path", "mcp"] }
+# 异步运行时核心
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal"] }
+tokio-util = "0.7"
+# 序列化（锁定 1.0.219：iroh 要求 >=1.0.219，1.0.223+ 拆分 serde_core 有兼容问题）
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# AI CLI 子命令用（桌面端）
+ureq = { version = "2", features = ["json"] }
+# 统一错误枚举
+anyhow = "1.0"
+thiserror = "2.0"
+# 智能压缩
+zstd = "0.13"
+# 内容哈希 + 全局去重
+blake3 = { version = "1.5", features = ["rayon"] }
+# 南京离线信箱密码哈希（与服务端 sha256(password+salt) 对齐，已在 lock 中）
+sha2 = "0.10.9"
+# 消息唯一 ID
+uuid = { version = "1.0", features = ["v4", "serde"] }
+# 文件 MIME 识别
+mime_guess = "2.0"
+# 帧简易校验兜底
+crc32fast = "1.4"
+# Mac 中文文件名 NFD→NFC 归一化
+unicode-normalization = "0.1.22"
+# 文件夹监听 outbox 自动发送
+notify = "6.1"
+# 文件夹发送：tar 流式归档/解包
+tar = "0.4"
+# 身份绑定机器：跨平台机器唯一 ID（Android 上不可用，回退 hostname）
+# 日志（通用：tracing 用于桌面，log 用于 Android；run_headless 跨平台用 log）
+log = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "ansi"] }
+# 时间戳
+chrono = { version = "0.4", features = ["clock"] }
+# iroh 加密 P2P 网络层
+iroh = "1"
+# 过渡依赖：discover.rs 仍用 mDNS + TCP keepalive
+mdns-sd = "0.12"
+socket2 = "0.5"
+# WebUI 可选组件
+axum = { version = "0.7", optional = true }
+tower-http = { version = "0.5", features = ["cors"], optional = true }
+async-stream = { version = "0.3", optional = true }
+futures-core = { version = "0.3", optional = true }
+# 系统环境快照（可选）
+sysinfo = { version = "0.31", optional = true }
+
+# ── 桌面专属依赖（desktop feature 下启用）──────────────────
+# 原生 WebView 窗口
+wry = { version = "0.47", default-features = false, features = ["os-webview", "drag-drop"], optional = true }
+tao = { version = "0.34", default-features = false, features = ["rwh_06"], optional = true }
+# 窗口图标解码
+image = { version = "0.25", optional = true }
+# macOS 剪贴板菜单依赖仅在 macOS target 引入（Windows 交叉编译不能拉 objc-sys）
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.5", features = ["exception"] }
+objc2-foundation = { version = "0.2", features = ["NSString"] }
+
+[features]
+default = ["webui", "snapshot", "netprobe", "desktop"]
+# 桌面端：wry/tao 窗口 + 图标（macOS 菜单依赖由 target cfg 控制）
+desktop = ["dep:wry", "dep:tao", "dep:image"]
+webui = ["dep:axum", "dep:tower-http", "dep:async-stream", "dep:futures-core"]
+snapshot = ["dep:sysinfo"]
+netprobe = []
+minimal = []
+
+# Windows exe 图标注入（build.rs 按 TARGET 环境变量判断，交叉编译 cargo xwin 实证可用）
+[build-dependencies]
+winresource = "0.1"
+
+# Android JNI 绑定（仅 android target）
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+log = "0.4"
+android_logger = "0.14"
+ndk-context = "0.1"
+
+# 机器指纹（Android 上 machine-uid 不兼容，回退 hostname）
+[target.'cfg(not(target_os = "android"))'.dependencies]
+machine-uid = "0.5"

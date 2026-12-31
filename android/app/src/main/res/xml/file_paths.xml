@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 路径白名单（v2.3.0 新增）。
+
+  用途：安卓端「打开文件夹」按钮需要把收件箱里的文件交给第三方 App 打开
+  （图库 / PDF 阅读器 / 文件管理器）。targetSdk 24+ 起禁止直接传 file:// Uri
+  （否则抛 FileUriExposedException），必须经 FileProvider 转成 content:// Uri。
+
+  - external-path "."  → 覆盖整个外置存储根（含 Download/ARLink 收件箱）
+  - external-files-path → 覆盖应用外部私有目录（收件箱回退位置）
+  - files-path → 覆盖应用内部 files/（最后一级回退位置）
+
+  安全性：仅本 App 通过 grantUriPermission 逐次授权单个文件，
+  不对外导出（provider android:exported="false"）。
+-->
+<paths>
+    <external-path name="external_root" path="." />
+    <external-files-path name="ext_files" path="." />
+    <files-path name="int_files" path="." />
+    <cache-path name="int_cache" path="." />
+</paths>
