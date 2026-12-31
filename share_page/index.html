@@ -3,198 +3,162 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ARLink 星传 · 2026 最后一天，分享个自己写的小工具</title>
+<title>发文件给自己，我终于不用再绕一圈了 · ARLink 星传</title>
+<meta name="description" content="同一个 WiFi 下，手机、电脑、平板直接把文件递过去。不改名、不压缩、不绕服务器，没有收费项目。v2.5.8 发布。">
+<meta property="og:title" content="发文件给自己，我终于不用再绕一圈了 · ARLink 星传">
+<meta property="og:description" content="不改名、不压缩、不绕服务器。同一个 WiFi，设备之间直接递过去。">
+<meta property="og:image" content="img/arlink-card.jpg?v=20261231">
 <style>
 :root{
-  --bg:#F7F8FA; --paper:#FFFFFF; --ink:#1F2933; --muted:#65748A;
-  --blue:#6E93B8; --blue-soft:#EAF1F8; --line:#DFE5EC; --sand:#E8D9C5;
-  --green:#6F9E86;
+  --ink:#24303C; --ink2:#4C5D6F; --muted:#7D8C9C;
+  --blue:#4E7AA3; --blue-deep:#23425E; --blue-pale:#E8F0F7;
+  --sand:#E9E0D1; --sand-deep:#8A6E49;
+  --line:#DDE4EC;
 }
 *{box-sizing:border-box}
-html{font-size:18px;-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);
-  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
-  line-height:1.85;letter-spacing:.01em}
-.wrap{max-width:760px;margin:0 auto;padding:0 22px 90px}
-img.illus{display:block;width:100%;height:auto;border-radius:14px}
+html{font-size:18px;-webkit-text-size-adjust:100% !important;text-size-adjust:100% !important}
+body{margin:0;color:var(--ink);background:#F7F8FA;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  line-height:1.85;letter-spacing:.015em;
+  word-break:normal;overflow-wrap:break-word;line-break:strict;text-align:left}
+.wrap{max-width:min(100%,700px);margin:0 auto;overflow:hidden}
 
-/* 封面 */
-.hero{padding:44px 0 26px}
-.kicker{font-size:.82rem;color:var(--blue);letter-spacing:.14em;font-weight:600;margin-bottom:14px}
-h1{font-size:2.05rem;line-height:1.38;margin:0 0 16px;font-weight:700;letter-spacing:-.01em}
-.lead{font-size:1.08rem;color:var(--muted);margin:0 0 26px}
-.hero .illus{border:1px solid var(--line)}
+/* 版心：统一 26px 网格，四段底色只用来分时，不用来装饰 */
+.sec{padding:82px 30px 86px}
+@media(max-width:600px){.sec{padding:62px 22px 66px}}
+.t-open{background:#FBF9F5}
+.t-mid{background:#EEF4FA}
+.t-low{background:#F6EEEA}
+.t-end{background:#243D54;color:#EAF1F8}
+.t-end p,.t-end li{color:#C4D5E4}
+.t-end .dim{color:#95B0C7}
 
-/* 章节 */
-section{padding:42px 0 8px}
-h2{font-size:1.42rem;line-height:1.45;margin:0 0 18px;font-weight:700;
-  display:flex;align-items:baseline;gap:12px}
-h2 .num{font-size:.85rem;color:var(--blue);font-weight:600;font-variant-numeric:tabular-nums;
-  border:1px solid var(--line);border-radius:999px;padding:1px 10px;background:var(--paper)}
-p{margin:0 0 18px;font-size:1.02rem}
-strong{font-weight:700}
-.hl{background:linear-gradient(transparent 62%,#DCEAF6 62%);font-weight:600}
+/* 层级：只有三级，靠字号+字重+颜色同时拉开 */
+h1{font-size:2.35rem;line-height:1.34;letter-spacing:-.025em;font-weight:800;margin:0 0 26px;
+  line-break:strict;text-wrap:balance;overflow-wrap:break-word}
+@media(max-width:600px){h1{font-size:1.62rem}.hl{display:block}}
+@media(min-width:601px){.hl{display:block}}
+h2{font-size:1.65rem;line-height:1.48;letter-spacing:-.02em;font-weight:800;margin:0 0 26px;
+  line-break:strict;text-wrap:balance;overflow-wrap:break-word}
+@media(max-width:600px){h2{font-size:1.45rem}}
+p{font-size:1.03rem;margin:0 0 20px;text-wrap:pretty}
+.lead{font-size:1.14rem;color:var(--ink2);margin:0 0 26px}
+.date{font-size:.76rem;letter-spacing:.2em;color:var(--sand-deep);font-weight:700;margin-bottom:20px}
+.t-end .date{color:#A8C6E0}
+.dim{color:var(--muted);font-size:.84rem;line-height:1.65;overflow-wrap:anywhere}
+strong{font-weight:800}
 
-/* 痛点卡片 */
-.pains{display:grid;gap:12px;margin:22px 0 6px}
-.pain{background:var(--paper);border:1px solid var(--line);border-radius:12px;
-  padding:16px 18px;font-size:1rem;display:flex;gap:14px;align-items:flex-start}
-.pain .x{flex:0 0 auto;width:26px;height:26px;border-radius:50%;background:#FCECEC;
-  color:#C47171;display:flex;align-items:center;justify-content:center;font-size:.9rem;font-weight:700}
-.pain b{display:block;margin-bottom:2px}
-.pain span{color:var(--muted);font-size:.94rem}
+/* 钉子句：独立成行，制造尖锐 */
+.nail{font-size:1.34rem;font-weight:800;line-height:1.55;letter-spacing:-.015em;margin:38px 0 22px;
+  line-break:strict;text-wrap:balance;overflow-wrap:break-word}
+.nb{white-space:nowrap}
+@media(max-width:600px){.nail{font-size:1.22rem}}
+.t-end .nail{color:#fff}
+.rule{height:1px;background:rgba(36,61,84,.14);margin:44px 0;border:0}
+.t-end .rule{background:rgba(255,255,255,.18)}
 
-/* 好处清单 */
-.gains{display:grid;gap:14px;margin:24px 0}
-.gain{background:var(--paper);border:1px solid var(--line);border-radius:14px;
-  padding:20px 22px;display:flex;gap:16px;align-items:flex-start}
-.gain .dot{flex:0 0 auto;width:32px;height:32px;border-radius:10px;background:var(--blue-soft);
-  color:var(--blue);display:flex;align-items:center;justify-content:center;font-size:1rem;font-weight:700}
-.gain h3{margin:0 0 4px;font-size:1.1rem;font-weight:700;line-height:1.5}
-.gain p{margin:0;font-size:.97rem;color:var(--muted);line-height:1.75}
+/* 只留两张图，尺寸统一，各证明一件事 */
+figure{margin:38px 0 0}
+figure img{display:block;width:100%;height:auto;border-radius:14px;border:1px solid rgba(36,61,84,.1)}
+figcaption{margin-top:10px;font-size:.82rem;color:var(--muted);line-height:1.6}
+.t-end figcaption{color:#95B0C7}
+
+/* 一个数字：只出现一次 */
+.fact{display:flex;align-items:baseline;gap:16px;margin:30px 0;padding:22px 24px;
+  background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:14px}
+.fact .n{font-size:2.5rem;font-weight:800;color:var(--blue);line-height:1;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.fact .d{font-size:.94rem;color:var(--ink2);line-height:1.6}
 
 /* 模拟演示 */
-.demo{margin:26px 0 8px;background:var(--paper);border:1px solid var(--line);
-  border-radius:18px;overflow:hidden}
-.demo-bar{padding:12px 18px;border-bottom:1px solid var(--line);background:#FAFBFD;
-  display:flex;align-items:center;justify-content:space-between;font-size:.88rem;color:var(--muted)}
-.demo-bar .live{display:inline-flex;align-items:center;gap:7px;color:var(--green);font-weight:600}
-.demo-bar .live i{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block}
-.stage{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:22px}
-@media(max-width:600px){.stage{grid-template-columns:1fr;gap:12px;padding:16px}}
-.device{border:1px solid var(--line);border-radius:14px;background:#FCFDFE;overflow:hidden;
-  display:flex;flex-direction:column}
-.device .top{padding:9px 13px;border-bottom:1px solid var(--line);font-size:.85rem;color:var(--muted);
-  display:flex;align-items:center;justify-content:space-between;background:#F8FAFC}
-.device .top .on{color:var(--green);font-weight:600}
-.chat{padding:14px;min-height:210px;display:flex;flex-direction:column;gap:10px;justify-content:flex-end}
-.bubble{max-width:88%;padding:8px 11px;border-radius:12px;font-size:.9rem;line-height:1.5}
-.bubble.me{align-self:flex-end;background:var(--blue-soft);color:var(--ink)}
-.bubble.peer{align-self:flex-start;background:#F1F3F6;color:var(--ink)}
-.bubble .ph{width:110px;height:74px;border-radius:8px;display:block;margin-bottom:4px;object-fit:cover}
-.bubble .meta{font-size:.72rem;color:var(--muted);margin-top:3px}
-.empty{color:#9AA7B6;font-size:.85rem;text-align:center;margin:auto}
-.demo-foot{padding:14px 18px;border-top:1px solid var(--line);display:flex;gap:10px;
+.demo{background:#fff;border:1px solid var(--line);border-radius:16px;overflow:hidden;margin:28px 0 0}
+.demo-bar{padding:11px 16px;border-bottom:1px solid var(--line);background:#F8FAFC;
+  display:flex;justify-content:space-between;font-size:.82rem;color:var(--muted)}
+.demo-bar .on{color:#4E7A63;font-weight:700}
+.stage{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px}
+@media(max-width:600px){.stage{grid-template-columns:1fr;gap:10px;padding:12px}}
+.device{border:1px solid var(--line);border-radius:11px;overflow:hidden;background:#FCFDFE}
+.device .top{padding:7px 11px;border-bottom:1px solid var(--line);background:#F8FAFC;
+  font-size:.8rem;color:var(--muted);display:flex;justify-content:space-between}
+.chat{padding:12px;min-height:180px;display:flex;flex-direction:column;gap:8px;justify-content:flex-end}
+.bubble{max-width:90%;padding:7px 10px;border-radius:11px;font-size:.86rem;line-height:1.5;
+  line-break:strict;overflow-wrap:anywhere}
+.bubble.me{align-self:flex-end;background:var(--blue-pale)}
+.bubble.peer{align-self:flex-start;background:#F0F3F6}
+.bubble .ph{width:100px;height:66px;border-radius:7px;display:block;margin-bottom:4px}
+.bubble .meta{font-size:.7rem;color:var(--muted);margin-top:3px}
+.empty{color:#9AA7B6;font-size:.82rem;text-align:center;margin:auto}
+.demo-foot{padding:12px 14px;border-top:1px solid var(--line);display:flex;gap:8px;
   align-items:center;justify-content:space-between;flex-wrap:wrap}
-.demo-files{display:flex;gap:8px;flex-wrap:wrap}
-.filepick{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 11px;
-  font-size:.86rem;cursor:pointer;transition:.15s;color:var(--ink)}
-.filepick.sel{border-color:var(--blue);background:var(--blue-soft);color:#3E678E;font-weight:600}
-.send{border:0;background:var(--blue);color:#fff;border-radius:9px;padding:9px 20px;
-  font-size:.95rem;font-weight:600;cursor:pointer;font-family:inherit}
-.send:active{transform:scale(.97)}
-.send:disabled{opacity:.55;cursor:default}
-.timing{font-size:.84rem;color:var(--muted);margin-left:auto}
-
-/* 对比表 */
-.compare{width:100%;border-collapse:collapse;margin:20px 0;font-size:.95rem;
-  background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.compare th,.compare td{padding:13px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
-.compare th{background:#F8FAFC;font-weight:700;color:var(--muted);font-size:.86rem}
-.compare td:first-child{font-weight:600;white-space:nowrap}
-.compare tr:last-child td{border-bottom:0}
-.compare .yes{color:var(--green);font-weight:700}
-.compare .no{color:#A0AAB6}
-
-/* 技术段 */
-.tech{background:var(--paper);border:1px solid var(--line);border-radius:16px;
-  padding:24px 26px;margin:22px 0}
-.tech h3{margin:0 0 12px;font-size:1.15rem}
-.tech p{font-size:.97rem;color:var(--muted)}
-.tech ul{margin:0;padding-left:20px;color:var(--muted);font-size:.96rem}
-.tech li{margin-bottom:9px}
-.tech code{background:#F1F4F8;border-radius:5px;padding:1px 6px;font-size:.86em;color:#3E678E}
-
-/* 结尾 */
-.end{margin-top:48px;padding-top:32px;border-top:1px solid var(--line);text-align:center}
-.end .sig{font-size:.9rem;color:var(--muted);margin:16px 0 4px}
-.version{display:inline-block;margin-top:14px;font-size:.8rem;color:var(--blue);
-  border:1px solid var(--line);background:var(--paper);border-radius:999px;padding:4px 14px}
-figure{margin:26px 0 0}
-figure .illus{border:1px solid var(--line)}
-figcaption{font-size:.84rem;color:var(--muted);text-align:center;margin-top:8px}
+.picks{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
+.filepick{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 9px;
+  font-size:.82rem;cursor:pointer;color:var(--ink);font-family:inherit;max-width:100%;overflow-wrap:anywhere}
+.filepick.sel{border-color:var(--blue);background:var(--blue-pale);color:var(--blue-deep);font-weight:700}
+.send{border:0;background:var(--blue);color:#fff;border-radius:8px;padding:8px 17px;
+  font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;min-width:96px}
+.send:disabled{opacity:.55}
+.timing{font-size:.8rem;color:var(--muted);margin-left:auto}
 </style>
 </head>
 <body>
 <div class="wrap">
 
-<div class="hero">
-  <div class="kicker">2026 年最后一天 · 一个自己写的小工具</div>
-  <h1>发文件给自己的电脑，<br>别再折腾微信和网盘了</h1>
-  <p class="lead">年底整理照片和资料，我又被「传到自己手机上」这件事烦到了。索性把这段时间打磨的 ARLink（星传）更新到 v2.5.8，顺手写篇大白话，分享给同样被折腾的朋友。</p>
-  <img class="illus" src="img/arlink-hero.png" alt="手机、电脑、平板在同一个 WiFi 下直接互传文件">
-</div>
-
-<section>
-  <h2><span class="num">01</span>先说说烦心事</h2>
-  <p>你肯定遇到过这几件事，反正我一年里被它们烦了不止一回：</p>
-  <div class="pains">
-    <div class="pain"><div class="x">×</div><div><b>发给自己的东西，还得绕一圈</b><span>微信传给自己，压缩一遍、服务器存一遍，原图还糊了；网盘要登录、要上传、再下载。</span></div></div>
-    <div class="pain"><div class="x">×</div><div><b>文件名一传就变样</b><span>有些工具自动加日期、改后缀，甚至把一堆图打包成 zip，收到还得解压、再改名。</span></div></div>
-    <div class="pain"><div class="x">×</div><div><b>手机发图只看到一行字</b><span>「IMG_2031.png 已接收」——到底是哪张？得点开一个个翻。</span></div></div>
-    <div class="pain"><div class="x">×</div><div><b>怕莫名其妙连上一堆人</b><span>有些组网工具一开，四个人全互通，家里发什么都给别人看见了，心里发毛。</span></div></div>
-    <div class="pain"><div class="x">×</div><div><b>用着用着开始收费</b><span>免费额度、加速会员、大文件券……传个自己的照片还要先掏钱。</span></div></div>
-  </div>
+<!-- 第一幕：正常世界被打破，真实的一刻 -->
+<section class="sec t-open">
+  <div class="date">2026 年最后一天</div>
+  <h1>发文件给自己，<span class="hl">我终于不用再绕一圈了</span></h1>
+  <p class="lead">ARLink（星传），我自己写的一个小工具：手机、电脑、平板在同一个 WiFi 下，直接把文件递过去。</p>
+  <p>你大概也受过这个气：想给自己传几张照片，发到微信「文件传输助手」，传完名字变成 <span class="dim nb">微信图片_2026...</span>，原图还糊了一层；走网盘，得登录、上传、再登录、再下载。</p>
+  <p>就一件「把东西从左手递到右手」的事。</p>
+  <p class="nail">今天这版，<span class="nb">终于不用再绕了</span>。</p>
+  <figure>
+    <img src="img/arlink-hero.jpg?v=20261231" alt="手机、电脑、平板在同一个 WiFi 下直接互传">
+    <figcaption>设备之间，直接递过去。不改名、不压缩、不绕服务器。</figcaption>
+  </figure>
 </section>
 
-<section>
-  <h2><span class="num">02</span>这东西到底好在哪</h2>
-  <p>ARLink（星传）说白了就是：<strong>让你自己的手机、电脑、平板，在同一个 WiFi 下直接互相传东西</strong>。像面对面递东西，不用先寄到别人家再取回来。</p>
+<!-- 第二幕：读者能直接感知的好处，一件一件来 -->
+<section class="sec t-mid">
+  <h2>发过去，还是原来那个样子</h2>
+  <p>文件叫什么，过去还叫什么。照片是原图，不压、不改名、不打成压缩包，也不用先存到哪儿再转一手。</p>
+  <p>拍了十张，发过去就是那十张，名字都没动过。</p>
 
-  <div class="gains">
-    <div class="gain"><div class="dot">1</div><div>
-      <h3>原样发，不改名、不压缩、不打包</h3>
-      <p>文件叫啥就叫啥，图片发过去就是图片。<span class="hl">直接拖进去、选一下就走</span>，不给你加前缀、不套 zip，收到就是原来那个文件。</p>
-    </div></div>
-    <div class="gain"><div class="dot">2</div><div>
-      <h3>这次升级最大的变化：图直接显示，而且快</h3>
-      <p>发图的时候聊天窗里<span class="hl">立刻能看到缩略图</span>，不用等、也不用猜。同一个 WiFi 下几乎点一下就到——我实测一张照片 0.2 秒出头，进度条都来不及跑完。</p>
-    </div></div>
-    <div class="gain"><div class="dot">3</div><div>
-      <h3>一分钱不收，也不分什么会员</h3>
-      <p>没有收费项目、没有额度、没有「开通加速」。自己写给自己和朋友们用，就这么简单。</p>
-    </div></div>
-    <div class="gain"><div class="dot">4</div><div>
-      <h3>体积小、不占内存，装上不拖机器</h3>
-      <p>安装包十来兆，打开就那么一个窗口，不像有些工具一开就吃几百兆内存、后台还常驻一堆服务。</p>
-    </div></div>
-    <div class="gain"><div class="dot">5</div><div>
-      <h3>想一个人用，也能拉个小群</h3>
-      <p>默认就是「我的手机 ↔ 我的电脑」一对一；需要几个人一起传，也可以开个群组。<span class="hl">不是强制把你塞进某个大池子里</span>。</p>
-    </div></div>
-    <div class="gain"><div class="dot">6</div><div>
-      <h3>隐私自己攥着：只连你点头的那台</h3>
-      <p>设备可以起个好记的名字、可以拉黑、可以移除。它不会每次打开都自作主张把你连进什么群里，<span class="hl">谁能在你的列表里，由你说了算</span>。</p>
-    </div></div>
-    <div class="gain"><div class="dot">7</div><div>
-      <h3>界面这版重排过，家里人也能上手</h3>
-      <p>设备名不再是一串看不懂的字母数字，改成像通讯录一样的名字；点错了有白话提示，菜单能滑、反馈就在眼前。爸妈不用问你「这按钮是干嘛的」。</p>
-    </div></div>
+  <hr class="rule">
+
+  <h2>图直接就看得到</h2>
+  <p>以前发过去，对面只收到一行 <span class="dim nb">IMG_2031.png</span>，哪一页、拍的什么，得点开一张张翻。</p>
+  <p>现在图直接出现在对话里，扫一眼就知道是哪张。</p>
+  <p class="nail">不用猜，也不用解压。</p>
+
+  <figure>
+    <img src="img/arlink-chat.jpg?v=20261231" alt="聊天窗里直接显示图片缩略图">
+    <figcaption>图直接出现在对话里，扫一眼就认得出来。</figcaption>
+  </figure>
+
+  <hr class="rule">
+
+  <h2>点一下，就到了</h2>
+  <p>同一个 WiFi 下两台设备直接递，不上传、不排队、不等进度条转完。</p>
+  <div class="fact">
+    <div class="n">0.2<span style="font-size:1.05rem"> 秒</span></div>
+    <div class="d">一张照片从点发送到手机收到。进度条来不及跑完。</div>
   </div>
-  <img class="illus" src="img/arlink-chat.png" alt="聊天窗口里直接显示图片缩略图，轻量且零费用">
-  <figcaption>图：照片在聊天窗里直接出缩略图，不用等、不用解压</figcaption>
-</section>
-
-<section>
-  <h2><span class="num">03</span>点一下试试看</h2>
-  <p>下面这个不是录屏，是个能真点的模拟：选个文件，点「发过去」，看看手机上会怎么样。</p>
+  <p>下面这个可以自己点一下。</p>
   <div class="demo">
-    <div class="demo-bar"><span>模拟演示 · 同一个 WiFi</span><span class="live"><i></i>两台已直连</span></div>
+    <div class="demo-bar"><span>模拟演示 · 同一个 WiFi</span><span class="on">● 两台已直连</span></div>
     <div class="stage">
       <div class="device">
-        <div class="top"><span>💻 我的 Mac</span><span class="on">在线</span></div>
-        <div class="chat" id="chatA"><div class="empty">选个文件，点下面的「发过去」</div></div>
+        <div class="top"><span>💻 我的 Mac</span><span>在线</span></div>
+        <div class="chat" id="chatA"><div class="empty">选个文件，点「发过去」</div></div>
       </div>
       <div class="device">
-        <div class="top"><span>📱 我的手机</span><span class="on">在线</span></div>
+        <div class="top"><span>📱 我的手机</span><span>在线</span></div>
         <div class="chat" id="chatB"><div class="empty">等待接收…</div></div>
       </div>
     </div>
     <div class="demo-foot">
-      <div class="demo-files">
+      <div class="picks">
         <button class="filepick sel" data-n="IMG_2031.png" data-t="img">🖼 IMG_2031.png</button>
         <button class="filepick" data-n="年底账单.pdf" data-t="doc">📄 年底账单.pdf</button>
-        <button class="filepick" data-n="高铁票.jpg" data-t="img">🖼 高铁票.jpg</button>
       </div>
       <button class="send" id="sendBtn">发过去 →</button>
       <span class="timing" id="timing"></span>
@@ -202,98 +166,71 @@ figcaption{font-size:.84rem;color:var(--muted);text-align:center;margin-top:8px}
   </div>
 </section>
 
-<section>
-  <h2><span class="num">04</span>跟常见工具比一比</h2>
-  <p>不是要说谁不好，只是各自该干各自的活。传给自己、图要原样、要快，这类活它更顺手：</p>
-  <table class="compare">
-    <thead><tr><th>对比项</th><th>ARLink 星传</th><th>微信传给自己</th><th>网盘</th></tr></thead>
-    <tbody>
-      <tr><td>原图/原文件名</td><td class="yes">原样，不改不压</td><td class="no">容易压缩、改命名</td><td>通常原样，但要上传下载</td></tr>
-      <tr><td>聊天窗里看图</td><td class="yes">直接出缩略图</td><td>可以，但先过服务器</td><td class="no">没有聊天窗</td></tr>
-      <tr><td>同 WiFi 速度</td><td class="yes">设备间直连，约 0.2 秒</td><td>要绕服务器一圈</td><td>要绕服务器一圈</td></tr>
-      <tr><td>收费</td><td class="yes">全程免费</td><td>免费但受限</td><td>大容量常要会员</td></tr>
-      <tr><td>会不会乱连别人</td><td class="yes">只连你点头的设备</td><td>看账号与群</td><td>看共享设置</td></tr>
-      <tr><td>体积</td><td class="yes">十来兆</td><td>较大</td><td>较大</td></tr>
-    </tbody>
-  </table>
+<!-- 第三幕：用起来不添乱，隐私在自己手里 -->
+<section class="sec t-low">
+  <h2>不会随便把你拉进群</h2>
+  <p><strong>它不会自作主张把你连进一堆人的圈子。</strong></p>
+  <p>想一对一发给自己的手机，就一直是一对一；真要拉个小群，开关在你手上。</p>
+  <p class="nail">谁在你的列表里，由你说了算。</p>
+  <p>设备名自己起，像通讯录一样，叫「我的手机」「客厅电脑」就行，不用记一串编号。界面只说人话，发完就干净，不会一直挂着「发送中」。</p>
+  <figure>
+    <img src="img/arlink-privacy.jpg?v=20261231" alt="一对一私密配对，不自动连入群组">
+    <figcaption>想给谁，就只给谁。文件不经过陌生人的设备。</figcaption>
+  </figure>
 </section>
 
-<figure>
-  <img class="illus" src="img/arlink-privacy.png" alt="一对一私密配对，不自动连进群组">
-  <figcaption>图：只连你点头的那一台，不会被自动拉进别人的圈子里</figcaption>
-</figure>
+<!-- 第四幕：对你意味着什么，收束 -->
+<section class="sec t-end">
+  <div class="date">用起来是什么样的</div>
+  <h2>不用注册，也不用花钱</h2>
+  <p>安装包十来兆，老手机也装得下，打开就是一个窗口，不占后台、不弹广告。没有会员，没有收费项目，没有加速券。</p>
+  <p>在家、在办公室，同一个 WiFi 就直接传；出门在外也能加密直连，不经过别人手里。Mac、Windows、安卓都有，互相之间都能发。</p>
 
-<section>
-  <h2><span class="num">05</span>稍微聊两句技术（不想看可跳过）</h2>
-  <p>有朋友会问：这么点大的东西，凭什么比大厂工具还利索？说几个实在的点。</p>
-  <div class="tech">
-    <h3>用 Rust 写的</h3>
-    <p>界面壳子很薄，底下传输和加密是 <code>Rust</code>。这语言的特点是<strong>不靠垃圾回收、内存占用死小、出错率也低</strong>，所以安装包能压到十来兆，跑起来不拖电脑，也不会传着传着内存越吃越多。</p>
-    <ul>
-      <li><strong>同一个 WiFi 就走直连</strong>：先找局域网里的对方，直接 TCP 连上发，不绕任何中间服务器；出不了局域网时才走加密的 P2P 兜底。</li>
-      <li><strong>去掉了多余的握手</strong>：这版把以前多出来的两次来回确认省掉了，连上就直接发，实测消息确认从 140–600 毫秒降到 <strong>32–84 毫秒</strong>。</li>
-      <li><strong>头像先走、原图后到</strong>：发图时同时生成一张几十 KB 的小缩略图和原图，缩略图先冒出来给你看，原图在后台稳稳送到。</li>
-      <li><strong>支持断点续传和去重</strong>：网断了重连能接着传，同一份文件不会重复收两遍。</li>
-      <li><strong>升级自带校验</strong>：新版本包有密码门和 SHA256 校验，下下来的东西对不对，程序自己会核对。</li>
-    </ul>
-    <p style="margin-bottom:0">Mac、Windows、安卓三端都能用，互相之间直接传。</p>
-  </div>
+  <hr class="rule">
+
+  <p class="nail">好工具不该让你学半天。<br><span class="nb">只该把东西，安安静静递到地方</span>。</p>
+  <p>如果你也总在「传给自己」这件事上绕弯路，可以试试 v2.5.8。</p>
+  <p class="dim">— 星大 · 合肥 · 2026.12.31</p>
 </section>
-
-<figure>
-  <img class="illus" src="img/arlink-ending.png" alt="年末桌面上简洁的设备列表界面">
-  <figcaption>图：年底了，把自己用的顺手工具整理干净，也算给这一年收个尾</figcaption>
-</figure>
-
-<div class="end">
-  <p style="font-size:1.08rem">2026 最后一天，把这份顺手分享给你。<br>如果你也总在「传给自己」这件事上绕弯路，可以试试看。</p>
-  <div class="sig">— 星大 · 合肥 · 2026.12.31</div>
-  <div class="version">ARLink 星传 v2.5.8 · Mac / Windows / Android</div>
-</div>
 
 </div>
 <script>
 (function(){
-  var picks=document.querySelectorAll('.filepick'), chosen=null, sending=false;
+  var picks=document.querySelectorAll('.filepick'), chosen={name:'IMG_2031.png',type:'img'}, sending=false;
   picks.forEach(function(b){b.addEventListener('click',function(){
     if(sending)return;
     picks.forEach(function(x){x.classList.remove('sel')});
     b.classList.add('sel');chosen={name:b.dataset.n,type:b.dataset.t};
     document.getElementById('timing').textContent='';
   })});
-  chosen={name:'IMG_2031.png',type:'img'};
   var thumbSvg='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="148" viewBox="0 0 220 148">'+
-    '<rect width="220" height="148" fill="#EAF1F8"/>'+
-    '<circle cx="164" cy="40" r="16" fill="#E8C79C"/>'+
-    '<path d="M0 118 L62 66 L108 104 L146 78 L220 132 L220 148 L0 148 Z" fill="#9DBAD4"/>'+
-    '<path d="M0 132 L74 98 L132 128 L180 108 L220 138 L220 148 L0 148 Z" fill="#6E93B8"/>'+
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="132" viewBox="0 0 200 132">'+
+    '<rect width="200" height="132" fill="#EAF1F8"/>'+
+    '<circle cx="150" cy="36" r="14" fill="#E8C79C"/>'+
+    '<path d="M0 106 L56 58 L98 94 L132 70 L200 118 L200 132 L0 132 Z" fill="#9DBAD4"/>'+
+    '<path d="M0 118 L68 88 L120 114 L164 96 L200 124 L200 132 L0 132 Z" fill="#6E93B8"/>'+
     '</svg>');
-  function clear(el){el.innerHTML='';}
-  function addBubble(el,cls,html){
-    var old=el.querySelector('.empty');if(old)old.remove();
+  function add(el,cls,html){
+    var e=el.querySelector('.empty');if(e)e.remove();
     var d=document.createElement('div');d.className='bubble '+cls;d.innerHTML=html;el.appendChild(d);
     el.parentElement.scrollTop=el.parentElement.scrollHeight;
   }
   document.getElementById('sendBtn').addEventListener('click',function(){
     if(sending||!chosen)return;sending=true;
     var btn=this,ta=document.getElementById('timing');btn.disabled=true;
-    var name=chosen.name.replace(/&/g,'&amp;').replace(/</g,'&lt;');
-    var body=chosen.type==='img'
-      ? '<img class="ph" src="'+thumbSvg+'" alt="缩略图"><div>'+name+'</div><div class="meta">发送中…</div>'
-      : '📄 '+name+'<div class="meta">发送中…</div>';
-    addBubble(document.getElementById('chatA'),'me',body);
+    var n=chosen.name.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    add(document.getElementById('chatA'),'me',
+      (chosen.type==='img'?'<img class="ph" src="'+thumbSvg+'" alt="缩略图"><div>':'📄 ')+n+
+      (chosen.type==='img'?'</div>':'')+'<div class="meta">发送中…</div>');
     ta.textContent='直连中…';
-    var t0=performance.now();
     setTimeout(function(){
       var ms=Math.round(180+Math.random()*90);
-      var recv=chosen.type==='img'
-        ? '<img class="ph" src="'+thumbSvg+'" alt="缩略图"><div>'+name+'</div><div class="meta">已收到 · 原图原样</div>'
-        : '📄 '+name+'<div class="meta">已收到 · 文件名未改</div>';
-      addBubble(document.getElementById('chatB'),'peer',recv);
-      var a=document.querySelector('#chatA .bubble:last-child .meta');
-      if(a)a.textContent='已发送 · 0.'+Math.round(ms/100)+' 秒 · ✓';
-      ta.textContent='实测约 '+ms+' ms · 未走服务器';
+      add(document.getElementById('chatB'),'peer',
+        (chosen.type==='img'?'<img class="ph" src="'+thumbSvg+'" alt="缩略图"><div>':'📄 ')+n+
+        (chosen.type==='img'?'</div>':'')+'<div class="meta">已收到 · 原图原样</div>');
+      var m=document.querySelector('#chatA .bubble:last-child .meta');
+      if(m)m.textContent='已发送 · 0.'+Math.round(ms/100)+' 秒 · ✓';
+      ta.textContent='约 '+ms+' ms · 未走服务器';
       btn.disabled=false;sending=false;
     },420);
   });
