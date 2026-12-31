@@ -127,6 +127,16 @@ details.sha code{display:block;margin-top:8px;overflow-wrap:anywhere;line-height
 .qa .ans p{margin:0 0 10px;font-size:.87rem}
 .qa .ans p:last-child{margin-bottom:0}
 .ai-tip{margin-top:18px;padding:16px 18px;background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:12px;font-size:.87rem;color:var(--ink2);line-height:1.75}
+
+.ai-box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-top:18px}
+.ai-box .t{font-size:.95rem;font-weight:700;color:var(--ink);line-height:1.5;margin-bottom:8px}
+.ai-box .d{font-size:.82rem;color:var(--ink2);line-height:1.7;margin-bottom:12px}
+.ai-box textarea{width:100%;min-height:132px;resize:vertical;border:1px solid var(--line);border-radius:8px;
+  padding:12px;font-family:inherit;font-size:.82rem;line-height:1.65;color:var(--ink);background:#FBF9F5}
+.ai-box .act{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}
+.ai-copy{border:0;background:var(--blue);color:#fff;border-radius:8px;padding:9px 18px;
+  font-size:.88rem;font-weight:700;cursor:pointer;font-family:inherit}
+.ai-msg{font-size:.8rem;color:#4E7A63;font-weight:600}
 </style>
 </head>
 <body>
@@ -245,7 +255,21 @@ details.sha code{display:block;margin-top:8px;overflow-wrap:anywhere;line-height
     </details>
   </div>
 
-  <div class="ai-tip">电脑上不会装，把上面这段提示连同系统版本发给 AI，让它一步步带你弄。手机上得自己点一下「允许」「确认」，AI 替不了。</div>
+  <div class="ai-box">
+    <div class="t">不会装？把这段话发给 AI，让它一步步带你</div>
+    <div class="d">电脑上直接复制下面这段发给 AI 就行；手机上弹窗得自己点「允许」「确认」，AI 替不了。</div>
+    <textarea id="aiPrompt" readonly>我想安装 ARLink 星传 v2.5.8，我的系统是【请填：Windows 11 / macOS 15 / 安卓 14 等】，下载的文件在【请填：下载文件夹里的文件名】。
+
+请一步一步带我装：
+1. 告诉我怎么解压、放到哪里；
+2. 如果系统弹「无法打开」「已损坏」「Windows 保护了你的电脑」「未知来源」，告诉我具体点哪个按钮；
+3. 装好后教我怎么把手机和电脑连上、传第一张照片。
+请用大白话，每步只说一个动作，不要跳步。</textarea>
+    <div class="act">
+      <button class="ai-copy" id="aiCopyBtn" type="button">复制这段话</button>
+      <span class="ai-msg" id="aiCopyMsg"></span>
+    </div>
+  </div>
 </section>
 
 <!-- 扫码区：海报式介绍图，可长按保存 -->
@@ -298,6 +322,20 @@ details.sha code{display:block;margin-top:8px;overflow-wrap:anywhere;line-height
     },420);
   });
 })();
+
+  // 一键复制 AI 安装引导提示词
+  (function(){
+    var btn=document.getElementById('aiCopyBtn'),ta=document.getElementById('aiPrompt'),msg=document.getElementById('aiCopyMsg');
+    if(!btn)return;
+    btn.addEventListener('click',function(){
+      var txt=ta.value;
+      function done(){msg.textContent='已复制，发给 AI 就行';setTimeout(function(){msg.textContent=''},3000)}
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(txt).then(done).catch(fallback);
+      } else fallback();
+      function fallback(){ta.focus();ta.select();try{document.execCommand('copy');done()}catch(e){msg.textContent='长按选中上面文字复制'}}
+    });
+  })();
 </script>
 </body>
 </html>
