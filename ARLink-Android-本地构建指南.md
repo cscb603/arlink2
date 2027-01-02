@@ -2,7 +2,7 @@
 
 > 适用项目：`cscb603/arlink2` 的 Android 端口
 > 目标：在本地 Mac 上从零搭建环境，编译出可安装的 APK
-> 最后更新：2026-08-29
+> 最后更新：2026-08-29（2026-12-31 维护：SDK 组件/NDK 描述与实际环境对齐，NDK 28.2.13676358）
 
 ---
 
@@ -23,13 +23,13 @@
 | 工具 | 版本 | 说明 |
 |------|------|------|
 | **JDK** | 17 (Temurin/Adoptium) | AGP 8.2 要求 JDK 17 |
-| **Android SDK** | platforms;android-34 | compileSdk = 34 |
-| **Android Build-Tools** | 34.0.0 | |
-| **Android NDK** | r26d (26.3.11579264) | Rust 交叉编译用，版本必须匹配 |
+| **Android SDK** | platforms;android-34（另已装 android-37.2 备用） | compileSdk = 34 |
+| **Android Build-Tools** | 34.0.0（本机另装 35.0.0 / 37.0.0） | |
+| **Android NDK** | 28.2.13676358（r28c） | 项目 ndkVersion 已锁定；16KB 页对齐要求 r28+ |
 | **Gradle** | 8.5 | 项目 wrapper 已锁定 |
 | **AGP** | 8.2.2 | 项目 build.gradle.kts 已锁定 |
 | **Kotlin** | 1.9.22 | 项目已锁定 |
-| **Rust** | stable 最新版 | 带 `aarch64-linux-android` target |
+| **Rust** | stable（2026-12-31 本机 1.101.0） | 带 `aarch64-linux-android` target |
 | **cargo-ndk** | 4.1.2 | 简化 Rust→Android 交叉编译 |
 | **minSdk** | 24 | Android 7.0+ |
 | **targetSdk** | 34 | Android 14 |
@@ -101,29 +101,32 @@ sdkmanager --list_installed
 # 应看到 platforms;android-34 和 build-tools;34.0.0
 ```
 
-### 3.4 安装 Android NDK r26d
+### 3.4 安装 Android NDK r28c（28.2.13676358）
+
+> 2026-12-31 维护：原文 NDK r26d 描述已过时（16KB 页对齐要求 NDK r28+，且项目 `ndkVersion = "28.2.13676358"`）。用 zip 安装（不用 dmg）。
 
 ```bash
-cd ~/Downloads
-curl -O https://dl.google.com/android/repository/android-ndk-r26d-darwin.dmg
-# 挂载 dmg 后将 NDK 复制到 SDK 目录
-hdiutil attach android-ndk-r26d-darwin.dmg
-cp -R /Volumes/Android\ NDK\ r26d/AndroidNDK*.app/Contents/NDK ~/Library/Android/sdk/ndk/26.3.11579264
-hdiutil detach /Volumes/Android\ NDK\ r26d
+cd /tmp
+curl -fSL -C - --retry 5 --retry-delay 10 -o ndk.zip \
+  "https://dl.google.com/android/repository/android-ndk-r28c-darwin.zip"
+rm -rf /tmp/ndk-extract && mkdir -p /tmp/ndk-extract
+unzip -q ndk.zip -d /tmp/ndk-extract
+# ⚠️ source.properties 的 Pkg.Revision 等号两侧有空格，必须清洗
+REV=$(grep -E "^\s*Pkg\.Revision\s*=" /tmp/ndk-extract/android-ndk-r28c/source.properties | cut -d= -f2 | tr -d ' \r')
+echo "NDK 版本: $REV"   # 应为 28.2.13676358
+mkdir -p ~/Library/Android/sdk/ndk
+mv /tmp/ndk-extract/android-ndk-r28c ~/Library/Android/sdk/ndk/$REV
+rm -f ndk.zip && rm -rf /tmp/ndk-extract
 ```
 
-> **Apple Silicon 注意**：NDK r26d 提供 universal binary，原生支持 arm64 Mac。
-
-验证 clang 存在：
+验证 clang 存在（macOS 版 NDK 只有 darwin-x86_64 预编译目录，属正常）：
 ```bash
-ls ~/Library/Android/sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android34-clang
-# Intel Mac 路径是 darwin-x86_64
-# Apple Silicon Mac 路径是 darwin-arm64（NDK r26d 支持）
+ls ~/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android34-clang
 ```
 
 配置 NDK 环境变量（加到 `~/.zshrc`）：
 ```bash
-export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export NDK_HOME="$ANDROID_NDK_HOME"
 ```
 
@@ -292,7 +295,7 @@ set -e
 # 环境变量
 export JAVA_HOME=$(/usr/libexec/java_home -v 17 2>/dev/null || echo "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home")
 export ANDROID_HOME="$HOME/Library/Android/sdk"
-export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export NDK_HOME="$ANDROID_NDK_HOME"
 source "$HOME/.cargo/env"
 
@@ -478,7 +481,7 @@ HTTP 端口 8221 已就绪，加载 WebView
 ## 十、常见问题 FAQ
 
 **Q: 编译时报 `NDK not found`？**
-A: 确认 `ANDROID_NDK_HOME` 和 `NDK_HOME` 环境变量指向 `~/Library/Android/sdk/ndk/26.3.11579264`，且该目录下有 `toolchains/llvm/prebuilt/darwin-*/bin/aarch64-linux-android34-clang`。
+A: 确认 `ANDROID_NDK_HOME` 和 `NDK_HOME` 环境变量指向 `~/Library/Android/sdk/ndk/28.2.13676358`，且该目录下有 `toolchains/llvm/prebuilt/darwin-*/bin/aarch64-linux-android34-clang`。
 
 **Q: Gradle 报 `SDK location not found`？**
 A: 在 `android/local.properties` 中添加：`sdk.dir=/Users/你的用户名/Library/Android/sdk`
@@ -503,7 +506,7 @@ A: `./gradlew assembleRelease`，但需要配置签名密钥。调试阶段用 d
 ## 十一、参考资源
 
 - [cargo-ndk GitHub](https://github.com/bbqsrc/cargo-ndk)
-- [Android NDK r26d 文档](https://developer.android.com/ndk/downloads)
+- [Android NDK r28c 文档](https://developer.android.com/ndk/downloads)
 - [iroh 文档](https://iroh.computer/docs)
 - [mdns-sd crate](https://docs.rs/mdns-sd)
 - [LocalSend（参考项目，同类 P2P 传输）](https://github.com/localsend/localsend)

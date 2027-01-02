@@ -27,18 +27,17 @@ pub fn configure_egui_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-pub fn configure_egui_fonts_with_fallback(
-    ctx: &egui::Context,
-    fallback_font_bytes: &[u8],
-) {
+pub fn configure_egui_fonts_with_fallback(ctx: &egui::Context, fallback_font_bytes: &[u8]) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "zh".into(),
-        Arc::new(FontData::from_owned(fallback_font_bytes.to_vec()).tweak(FontTweak {
-            scale: 1.0,
-            y_offset_factor: -0.05,
-            ..Default::default()
-        })),
+        Arc::new(
+            FontData::from_owned(fallback_font_bytes.to_vec()).tweak(FontTweak {
+                scale: 1.0,
+                y_offset_factor: -0.05,
+                ..Default::default()
+            }),
+        ),
     );
     fonts
         .families

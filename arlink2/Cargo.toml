@@ -6,7 +6,7 @@
 #   [[bin]] — src/main.rs，桌面端可执行文件，仅 desktop feature 下编译
 [package]
 name = "arlink2"
-version = "2.5.8"
+version = "2.5.11"
 edition = "2024"
 description = "iroh 加密 P2P 中继：Win/Mac/Android 跨网 HTTP API 互通文件/消息/快照"
 
@@ -45,6 +45,8 @@ sha2 = "0.10.9"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 # 文件 MIME 识别
 mime_guess = "2.0"
+# v2.5.11：服务端图片缩略图（send_image::make_thumb）data URL 编码
+base64 = "0.22"
 # 帧简易校验兜底
 crc32fast = "1.4"
 # Mac 中文文件名 NFD→NFC 归一化
@@ -67,7 +69,6 @@ mdns-sd = "0.12"
 socket2 = "0.5"
 # WebUI 可选组件
 axum = { version = "0.7", optional = true }
-tower-http = { version = "0.5", features = ["cors"], optional = true }
 async-stream = { version = "0.3", optional = true }
 futures-core = { version = "0.3", optional = true }
 # 系统环境快照（可选）
@@ -75,8 +76,11 @@ sysinfo = { version = "0.31", optional = true }
 
 # ── 桌面专属依赖（desktop feature 下启用）──────────────────
 # 原生 WebView 窗口
-wry = { version = "0.47", default-features = false, features = ["os-webview", "drag-drop"], optional = true }
-tao = { version = "0.34", default-features = false, features = ["rwh_06"], optional = true }
+# v2.5.9：wry 0.58.0 修复 macOS collect_paths（优先 readObjectsForClasses:NSURL，
+# 兼容 public.file-url 拖拽源；0.47 仅靠 NSFilenamesPboardType 会取空路径），
+# 且 Windows 拖拽无需 drag-drop feature（0.58 已内置并支持 CF_HDROP / IShellItemArray）。
+wry = { version = "0.58", default-features = false, features = ["os-webview"], optional = true }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"], optional = true }
 # 窗口图标解码
 image = { version = "0.25", optional = true }
 # macOS 剪贴板菜单依赖仅在 macOS target 引入（Windows 交叉编译不能拉 objc-sys）
@@ -88,7 +92,7 @@ objc2-foundation = { version = "0.2", features = ["NSString"] }
 default = ["webui", "snapshot", "netprobe", "desktop"]
 # 桌面端：wry/tao 窗口 + 图标（macOS 菜单依赖由 target cfg 控制）
 desktop = ["dep:wry", "dep:tao", "dep:image"]
-webui = ["dep:axum", "dep:tower-http", "dep:async-stream", "dep:futures-core"]
+webui = ["dep:axum", "dep:async-stream", "dep:futures-core"]
 snapshot = ["dep:sysinfo"]
 netprobe = []
 minimal = []

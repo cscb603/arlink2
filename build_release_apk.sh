@@ -55,7 +55,10 @@ export PATH="/Users/xtap/gradle-8.5/bin:$PATH"
 GRADLE_BIN="$(command -v gradle || true)"
 if [ -z "$GRADLE_BIN" ]; then GRADLE_BIN="./gradlew"; fi
 echo "使用 gradle: ${GRADLE_BIN:-./gradlew}"
-"${GRADLE_BIN:-./gradlew}" assembleRelease
+# clean 必做：native .so 未变时 Gradle 会 UP-TO-DATE 直接打进旧 .so（实证坑）
+# 同时清空宿主注入的 HTTP_PROXY，避免 Java HTTP 客户端下载 Maven 工件拿 502
+env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy \
+  "${GRADLE_BIN:-./gradlew}" clean assembleRelease
 
 echo "=== [4/4] 16KB 重排 + 重签 + 校验 + 产出 ==="
 APK="$ROOT/android/app/build/outputs/apk/release/app-release.apk"

@@ -751,6 +751,13 @@ where
             // 任何落盘失败都必须回 Nack。旧实现只在「哈希不符」和「解包失败」
             // 时回 Nack，磁盘满 / 无权限等错误直接 `?` 返回，发送端只能干等到
             // 超时——现在统一告知对端，它可立即报错或重试。
+            // v2.5.9：打印完整错误链（{:#}），否则手机端 logcat 只能看到 Nack，无法定位落盘断点。
+            tracing::warn!(
+                "[recv] 落盘失败 filename={} msg_id={} err={:?}",
+                meta.filename,
+                meta.msg_id,
+                e
+            );
             let nack = Envelope::control(
                 MsgType::Nack,
                 &state.device,
@@ -761,6 +768,81 @@ where
             Err(e)
         }
     }
+}
+
+/// 安全解包文件夹 tar，**不设置权限 / 时间戳 / 属主 / xattr**。
+///
+/// 为什么不用 `tar::Archive::unpack`：tar 0.4 的 `_set_perms` 无论
+/// `set_preserve_permissions(false)` 与否都会调用 `fs::set_permissions`；
+/// Android 公共 Download 目录（FUSE / MediaProvider）禁止 chmod，
+/// 实测报 `Permission denied (os error 13)`，导致文件夹接收全部 Nack。
+/// 本函数用官方 `Archive::entries()` + `Entry: Read` 自己落盘，既保留
+/// 路径穿越防护，又完全不触碰平台不允许的元信息操作。
+fn unpack_dir_tar_no_meta(tar_file: &Path, staging: &Path) -> Result<()> {
+    use std::fs::OpenOptions;
+    use std::io;
+    use std::path::Component;
+
+    let f = std::fs::File::open(tar_file)?;
+    let mut ar = tar::Archive::new(std::io::BufReader::new(f));
+    for entry in ar.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        let raw_path = entry.path()?.to_path_buf();
+
+        // 路径穿越防护：只接受相对 Normal 组件，拒绝绝对路径与 `..`。
+        let mut rel = std::path::PathBuf::new();
+        for c in raw_path.components() {
+            match c {
+                Component::Normal(p) => rel.push(p),
+                Component::CurDir => {}
+                _ => anyhow::bail!("文件夹归档含不安全路径: {}", raw_path.display()),
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let dst = staging.join(&rel);
+        if !dst.starts_with(staging) {
+            anyhow::bail!("文件夹归档路径越界: {}", raw_path.display());
+        }
+
+        if kind.is_dir() {
+            std::fs::create_dir_all(&dst)?;
+            continue;
+        }
+        // 只还原普通文件；符号链接 / 硬链接 / 设备节点一律跳过（发送端 follow_symlinks(false)）。
+        if !kind.is_file() {
+            tracing::warn!(
+                "[recv] 跳过非普通文件条目: {} ({:?})",
+                raw_path.display(),
+                kind
+            );
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let expected = entry.header().size()?;
+        let mut out = match OpenOptions::new().write(true).create_new(true).open(&dst) {
+            Ok(out) => out,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                std::fs::remove_file(&dst)?;
+                OpenOptions::new().write(true).create_new(true).open(&dst)?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let copied = io::copy(&mut entry, &mut out)?;
+        if copied != expected {
+            anyhow::bail!(
+                "文件夹归档条目写入不完整 {}: copied={} expected={}",
+                dst.display(),
+                copied,
+                expected
+            );
+        }
+    }
+    Ok(())
 }
 
 /// 合并分片、BLAKE3 校验、记去重、清理 tmp、（文件夹则解包）、写入收件箱并推 SSE。
@@ -780,6 +862,14 @@ async fn finalize_into_inbox(
     // v2.1 P0 文件夹接收：发送端把目录 tar 成 `<夹名>.arlinkdir.tar`（api.rs send），
     // 归档先合并到 tmp（收件箱不出现中间 .tar），校验通过后解包，原子改名进收件箱。
     let is_dir_archive = filename.ends_with(crate::message::DIR_TAR_SUFFIX);
+    tracing::info!(
+        "[recv] finalize 开始 filename={} msg_id={} chunks={} dir_archive={} expected_hash={}",
+        filename,
+        msg_id,
+        total,
+        is_dir_archive,
+        expected_hash
+    );
     let dir_display = filename
         .strip_suffix(crate::message::DIR_TAR_SUFFIX)
         .unwrap_or(filename)
@@ -808,6 +898,12 @@ async fn finalize_into_inbox(
         tokio::fs::create_dir_all(parent).await?;
     }
     let (actual_hash, size) = merge_chunks(tmp_dir, total, &final_path).await?;
+    tracing::info!(
+        "[recv] merge 完成 final_path={:?} size={} actual_hash={}",
+        final_path,
+        size,
+        actual_hash
+    );
 
     if !expected_hash.is_empty() && actual_hash != *expected_hash {
         let _ = tokio::fs::remove_file(&final_path).await;
@@ -822,7 +918,10 @@ async fn finalize_into_inbox(
     let _ = tokio::fs::remove_dir_all(tmp_dir).await;
 
     // 文件夹归档：解包到收件箱内隐藏 staging（同卷保证 rename 原子），成功后改名为正式文件夹。
-    // `tar` crate 的 unpack 自带路径穿越防护（拒绝 `../` 与绝对路径条目）。
+    // v2.5.9 修复：不能用 tar::Archive::unpack —— 它即使关闭 preserve_permissions/preserve_mtime，
+    // 仍会对每个条目调用 fs::set_permissions；Android 公共 Download 目录（FUSE/MediaProvider）
+    // 禁止 chmod，实测报 `Permission denied (os error 13)` 导致全部文件夹接收 Nack。
+    // 改用 unpack_dir_tar_no_meta：仅还原目录结构与文件内容，不触碰权限/时间戳/属主/xattr。
     let (entry_path, entry_name, entry_mime, is_dir) = if is_dir_archive {
         let staging = state.dirs.inbox.join(format!(
             ".arlink_unpack_{}",
@@ -833,10 +932,8 @@ async fn finalize_into_inbox(
         let staging_c = staging.clone();
         let unpacked =
             tokio::task::spawn_blocking(move || -> anyhow::Result<std::path::PathBuf> {
-                let f = std::fs::File::open(&tar_file)?;
-                let mut ar = tar::Archive::new(std::io::BufReader::new(f));
-                ar.set_preserve_permissions(false); // 跨平台不保留权限位，Win/Mac 一致
-                ar.unpack(&staging_c)?;
+                std::fs::create_dir_all(&staging_c)?;
+                unpack_dir_tar_no_meta(&tar_file, &staging_c)?;
                 // 正常情况归档内只有一个顶层目录（append_dir_all(&dir_name, ..)）
                 let mut top: Option<std::path::PathBuf> = None;
                 let mut count = 0usize;
@@ -859,13 +956,16 @@ async fn finalize_into_inbox(
             Ok(p) => p,
             Err(e) => {
                 let _ = tokio::fs::remove_dir_all(&staging).await;
-                bail!("文件夹解包失败: {e}");
+                // e 已是 anyhow::Error（含 tar::TarError -> io::Error 链）；
+                // 旧写法 bail!("...: {e}") 会丢掉 source，logcat 只能看到外层路径。
+                return Err(e.context("文件夹解包失败"));
             }
         };
         tokio::fs::rename(&top_dir, &dest)
             .await
             .with_context(|| format!("文件夹改名失败 {top_dir:?} -> {dest:?}"))?;
         let _ = tokio::fs::remove_dir_all(&staging).await;
+        tracing::info!("[recv] 文件夹解包并落盘成功 dest={:?}", dest);
         let name = dest
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -899,6 +999,17 @@ async fn finalize_into_inbox(
     } else {
         tracing::info!("文件接收完成: {} ({} 字节)", filename, size);
     }
+    // v2.5.11：落盘即触发原生提示（Android 通知 + 相册扫描 / macOS 通知中心）。
+    // 不依赖 WebUI 是否活着：手机在后台/锁屏、电脑窗口没开也能提醒 + 进相册。
+    let is_image = !is_dir
+        && (entry.mime.starts_with("image/") || crate::clipboard::is_image_path(&entry.filename));
+    crate::notify::file_received(
+        std::path::Path::new(&entry.path),
+        &entry.filename,
+        &entry.from,
+        is_dir,
+        is_image,
+    );
 
     Ok(entry)
 }
@@ -1028,8 +1139,28 @@ pub async fn spawn_send_dispatcher(
                 let st = Arc::clone(&state);
                 tokio::spawn(async move {
                     let _permit = permit;
-                    if let Err(e) = send_file(&st, &task).await {
+                    let res = send_file(&st, &task).await;
+                    if let Err(e) = &res {
                         tracing::warn!("发送失败 {:?}: {e}", task.path);
+                    }
+                    // v2.5.10：任务必须真正「收尾」——发一条 done 进度事件给前端。
+                    // 旧实现只在传输中发 percent，没有任何终态事件，前端气泡上的
+                    // 「✕ 取消」永不消失、也没有「已发送」提示（用户实测一直卡在发送中）。
+                    if let Some(mid) = task.msg_id.as_deref() {
+                        let raw_name = task
+                            .path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let name = raw_name
+                            .strip_suffix(crate::message::DIR_TAR_SUFFIX)
+                            .map(|s| s.to_string())
+                            .unwrap_or(raw_name);
+                        let payload = match &res {
+                            Ok(()) => json!({"msg_id": mid, "done": true, "ok": true, "filename": name, "percent": 100}),
+                            Err(e) => json!({"msg_id": mid, "done": true, "ok": false, "filename": name, "error": e.to_string()}),
+                        };
+                        st.emit(SseEvent::new("progress", payload));
                     }
                     st.pipes.finish();
                     st.emit(SseEvent::new("queue", serde_json::to_value(st.pipes.stats()).unwrap_or_default()));
@@ -1933,4 +2064,56 @@ fn hash_file_blocking(path: &Path) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpack_dir_tar_no_meta;
+
+    #[test]
+    fn dir_tar_unpack_no_meta_keeps_chinese_and_nested_files() {
+        let root = std::env::temp_dir().join(format!("arlink_tar_test_{}", uuid::Uuid::new_v4()));
+        let src = root.join("src").join("测试相册");
+        let nested = src.join("子目录");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("照片A.txt"), "hello 中文").unwrap();
+
+        let tar_path = root.join("测试相册.arlinkdir.tar");
+        {
+            let f = std::fs::File::create(&tar_path).unwrap();
+            let mut b = tar::Builder::new(f);
+            b.follow_symlinks(false);
+            b.append_dir_all("测试相册", &src).unwrap();
+            b.into_inner().unwrap();
+        }
+        let staging = root.join("staging");
+        unpack_dir_tar_no_meta(&tar_path, &staging).unwrap();
+        let got = std::fs::read_to_string(staging.join("测试相册/子目录/照片A.txt")).unwrap();
+        assert_eq!(got, "hello 中文");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dir_tar_unpack_no_meta_rejects_path_traversal() {
+        let root = std::env::temp_dir().join(format!("arlink_tar_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let tar_path = root.join("evil.tar");
+        {
+            let f = std::fs::File::create(&tar_path).unwrap();
+            let mut b = tar::Builder::new(f);
+            let mut h = tar::Header::new_gnu();
+            // append_data 会拒绝 `..`，这里直接写 header 原始 name 字段构造恶意归档
+            h.as_old_mut().name[..11].copy_from_slice(b"../evil.txt");
+            h.set_size(3);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_cksum();
+            b.append(&h, &b"bad"[..]).unwrap();
+            b.into_inner().unwrap();
+        }
+        let staging = root.join("staging");
+        assert!(unpack_dir_tar_no_meta(&tar_path, &staging).is_err());
+        assert!(!root.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

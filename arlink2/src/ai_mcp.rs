@@ -25,6 +25,11 @@ pub async fn serve_mcp(state: Arc<AppState>, port: u16) -> anyhow::Result<()> {
         .route("/get_alias", post(handle_get_alias))
         .route("/agent_recv", post(handle_agent_recv))
         .route("/agent_ack", post(handle_agent_ack))
+        // v2.5.11：接收端提示 / 剪贴板 / 图片发送 / 全能力自检
+        .route("/selftest", get(handle_selftest))
+        .route("/copy_to_clipboard", post(handle_copy_to_clipboard))
+        .route("/send_image", post(handle_send_image))
+        .route("/paste_image", post(handle_paste_image))
         .with_state(state.clone());
 
     let send_msg_schema = json!({
@@ -73,11 +78,40 @@ pub async fn serve_mcp(state: Arc<AppState>, port: u16) -> anyhow::Result<()> {
         },
         "required": ["msg_id"]
     });
+    let selftest_schema = json!({
+        "type": "object",
+        "properties": {}
+    });
+    let copy_schema = json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "description": "text | image | file | auto（不传/auto 时按 path 后缀自动判断）"},
+            "text": {"type": "string", "description": "kind=text 时要复制的文字"},
+            "path": {"type": "string", "description": "kind=image/file 时要复制的文件路径（必须是 ARLink 数据目录内的文件）"}
+        }
+    });
+    let send_image_schema = json!({
+        "type": "object",
+        "properties": {
+            "target":    {"type": "string", "description": "目标设备 key (ip:port)"},
+            "file_path": {"type": "string", "description": "本地图片绝对路径"},
+            "name":      {"type": "string", "description": "可选：消息里显示的文件名（落盘文件名仍为原文件 basename）"}
+        },
+        "required": ["target", "file_path"]
+    });
+    let paste_image_schema = json!({
+        "type": "object",
+        "properties": {
+            "target": {"type": "string", "description": "目标设备 key (ip:port)"},
+            "name":   {"type": "string", "description": "可选：显示文件名，默认 剪贴板图片.png"}
+        },
+        "required": ["target"]
+    });
 
     McpServer::new(
         "arlink-ai",
         env!("CARGO_PKG_VERSION"),
-        "ARLink AI 通信层：Mac-Win 间收发消息/文件。用法：先 arlink_list_peers 拿在线设备的 key 作为 target，再 arlink_send_message/send_file 发送；收消息用 arlink_check_inbox（首次 since=0，之后传上次返回的 latest_cursor 只取新消息）。全部 HTTP JSON，无弹窗无交互。统一响应信封：成功 {schema_version,status:\"ok\",data:{...}}，失败 {schema_version,status:\"error\",error:\"...\"}；先判 status 再取 data/error。",
+        "ARLink AI 通信层：Mac-Win 间收发消息/文件/图片 + 系统剪贴板 + 全能力自检。用法：先 arlink_list_peers 拿在线设备的 key 作为 target，再 arlink_send_message/send_file/send_image（或 arlink_paste_image 发剪贴板里的图）发送；收消息用 arlink_check_inbox（首次 since=0，之后传上次返回的 latest_cursor 只取新消息）；收到图片/文件后可用 arlink_copy_to_clipboard 复制到本机剪贴板（安卓用 App 内复制按钮）；随时用 arlink_selftest 做全能力自检。全部 HTTP JSON，无弹窗无交互。统一响应信封：成功 {schema_version,status:\"ok\",data:{...}}，失败 {schema_version,status:\"error\",error:\"...\"}；先判 status 再取 data/error。",
     )
     .tool(Tool::new(
         "arlink_send_message",
@@ -113,6 +147,26 @@ pub async fn serve_mcp(state: Arc<AppState>, port: u16) -> anyhow::Result<()> {
         "arlink_agent_ack",
         "标记某条 AI 互通消息为已读，向对端回执。body 传 msg_id。",
         agent_ack_schema,
+    ))
+    .tool(Tool::new(
+        "arlink_selftest",
+        "全能力自检：返回 version/platform/收件箱真实读写/在线设备/系统剪贴板/原生通知/游标等检查项与 passed/total，用于验收或排查环境问题。",
+        selftest_schema,
+    ))
+    .tool(Tool::new(
+        "arlink_copy_to_clipboard",
+        "把文字、图片或文件写入本机系统剪贴板（kind=text 传 text；kind=image/file 传 path，限 ARLink 数据目录内的文件；不传 kind 自动判断）。复制后可直接粘贴到其他 App。",
+        copy_schema,
+    ))
+    .tool(Tool::new(
+        "arlink_send_image",
+        "把本地图片以「聊天图片」方式发给对端：自动生成缩略图 + 原图走加密文件管道 + 带缩略图消息；接收端直接显示图片气泡、落盘并进相册。",
+        send_image_schema,
+    ))
+    .tool(Tool::new(
+        "arlink_paste_image",
+        "读取本机系统剪贴板里的图片并发送给对端（等价于界面里 Ctrl+V 粘贴发图）。",
+        paste_image_schema,
     ))
     .merge(biz)
     .serve("127.0.0.1", port)
@@ -263,6 +317,136 @@ async fn handle_agent_ack(
         })
         .await;
     ok(json!({"acked": msg_id}))
+}
+
+/// GET /selftest — 全能力自检（与 GET /api/selftest 同一份报告）
+async fn handle_selftest(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let report = crate::api::build_selftest(&state).await;
+    ok(report)
+}
+
+/// POST /copy_to_clipboard — 写系统剪贴板（与 POST /api/clipboard 同一校验）
+async fn handle_copy_to_clipboard(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("auto");
+    let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let path = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    if text.is_empty() && path.is_empty() {
+        return err("text 和 path 不能同时为空");
+    }
+    match crate::api::clipboard_copy_impl(&state, kind, text, path).await {
+        Ok(m) => ok(json!({"copied": true, "message": m})),
+        Err((_code, msg)) => err(msg),
+    }
+}
+
+/// POST /send_image — 服务端发送图片（缩略图 + 文件管道 + 带 thumb 消息）
+async fn handle_send_image(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    let file_path = body.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    if target.is_empty() || file_path.is_empty() {
+        return err("target 和 file_path 不能为空");
+    }
+    match crate::send_image::send_image_file(
+        &state,
+        target,
+        std::path::Path::new(file_path),
+        name,
+        false,
+    )
+    .await
+    {
+        Ok((msg_id, has_thumb)) => ok(json!({"msg_id": msg_id, "has_thumb": has_thumb})),
+        Err(e) => err(e.to_string()),
+    }
+}
+
+/// POST /paste_image — 读取系统剪贴板图片并发送（临时 PNG，发送后自动删除）。
+/// 临时文件按用户可见名放在独立子目录里：接收端落盘的也是同一个可读文件名（不再是一串 uuid）。
+async fn handle_paste_image(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    if target.is_empty() {
+        return err("target 不能为空");
+    }
+    let display = sanitize_clip_name(
+        body.get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("剪贴板图片.png"),
+    );
+    let short = uuid::Uuid::new_v4().simple().to_string();
+    let clip_dir = state.dirs.tmp.join(format!("arlink-clip-{}", &short[..8]));
+    if let Err(e) = tokio::fs::create_dir_all(&clip_dir).await {
+        return err(format!("创建临时目录失败: {e}"));
+    }
+    let dest = clip_dir.join(&display);
+    let d2 = dest.clone();
+    let read_res =
+        tokio::task::spawn_blocking(move || crate::send_image::read_clipboard_image_to(&d2)).await;
+    match read_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = tokio::fs::remove_dir_all(&clip_dir).await;
+            return err(e.to_string());
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&clip_dir).await;
+            return err(format!("读取剪贴板任务失败: {e}"));
+        }
+    }
+    match crate::send_image::send_image_file(&state, target, &dest, &display, true).await {
+        Ok((msg_id, has_thumb)) => {
+            // 传输管道 delete_after 会在送完后删掉文件；这里等文件消失后再清掉空子目录
+            let cd = clip_dir.clone();
+            tokio::spawn(async move {
+                for _ in 0..120 {
+                    if !dest.exists() {
+                        let _ = tokio::fs::remove_dir_all(&cd).await;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            });
+            ok(json!({"msg_id": msg_id, "has_thumb": has_thumb, "name": display}))
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&clip_dir).await;
+            err(e.to_string())
+        }
+    }
+}
+
+/// 剪贴板图片临时文件名：去掉路径分隔符/非法字符，保证 .png 结尾并限长。
+fn sanitize_clip_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').replace("..", "_");
+    let mut out = if cleaned.is_empty() {
+        "剪贴板图片".to_string()
+    } else {
+        cleaned
+    };
+    if !out.to_ascii_lowercase().ends_with(".png") {
+        out.push_str(".png");
+    }
+    if out.chars().count() > 80 {
+        let stem: String = out.chars().take(76).collect();
+        out = format!("{stem}.png");
+    }
+    out
 }
 
 async fn read_alias(state: &Arc<AppState>, key: &str) -> String {

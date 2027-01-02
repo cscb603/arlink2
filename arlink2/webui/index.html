@@ -1387,18 +1387,26 @@ async function nativeDrop(paths){
   for(const p of paths){
     const name=String(p).split(/[\\/]/).filter(Boolean).pop()||p;
     const key=xferKey();
-    ACTIVE_XFER.set(key,{name});
+    const row=bubble('me',escapeHtml(name)+'<span class="pending" id="st-'+key+'">·</span>'+xferCancelBtn(key),'发送中…');
+    const metaEl=row.querySelector('.meta');
+    // v2.5.10：任务真正收尾（后端 progress.done）时把气泡标成「已发送」并撤掉取消按钮
+    const finish=(ok,err)=>{
+      const st=document.getElementById('st-'+key);
+      if(st){st.textContent=ok?'✓':'✗';st.className=ok?'pending':'fail';if(err)st.title=err;}
+      if(metaEl)metaEl.textContent=ok?'已发送':'发送失败';
+      dropCancelBtn(key);
+    };
+    ACTIVE_XFER.set(key,{name,finish});
     sysMsg('📤 正在发送 '+name+'…');
-    bubble('me',escapeHtml(name)+xferCancelBtn(key));
     try{
       const r=await fetch('/api/send?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p,to:curTarget()})});
       const txt=await r.text();let d={};try{d=JSON.parse(txt)}catch(_){}
       const x=ACTIVE_XFER.get(key);
       if(x&&d.msg_id)x.msgId=d.msg_id;
-      if(!r.ok){dropCancelBtn(key);sysMsg('❌ '+name+' 发送失败：'+(d.error||txt||'请重试'));}
+      if(!r.ok){finish(false,d.error||txt||'请重试');sysMsg('❌ '+name+' 发送失败：'+(d.error||txt||'请重试'));}
       else if(d.folder)sysMsg('📁 '+d.folder+' 文件夹发送已启动（可点消息上的「取消」中止）');
       // 小文件直接入队即开始传，不提“队列”
-    }catch(e){dropCancelBtn(key);sysMsg('❌ '+name+' 没送出去，请重试');}
+    }catch(e){finish(false,'网络异常');sysMsg('❌ '+name+' 没送出去，请重试');}
   }
 }
 // ═══════════ 传输取消（v2.5 P1） ═══════════
@@ -1435,19 +1443,26 @@ async function onFiles(files){
     // 上传原图 + 带 thumb 消息），不再退化为只显示文件名的纯文件气泡。
     if(isImageFile(f)){await sendImageFile(f);continue;}
     const key=xferKey(),ac=new AbortController();
-    ACTIVE_XFER.set(key,{controller:ac,name:f.name});
+    const row=bubble('me',escapeHtml(f.name)+'<span class="pending" id="st-'+key+'">·</span>'+xferCancelBtn(key),'发送中…');
+    const metaEl=row.querySelector('.meta');
+    const finish=(ok,err)=>{
+      const st=document.getElementById('st-'+key);
+      if(st){st.textContent=ok?'✓':'✗';st.className=ok?'pending':'fail';if(err)st.title=err;}
+      if(metaEl)metaEl.textContent=ok?'已发送':'发送失败';
+      dropCancelBtn(key);
+    };
+    ACTIVE_XFER.set(key,{controller:ac,name:f.name,finish});
     sysMsg('📤 正在发送 '+f.name+'…');
-    bubble('me',escapeHtml(f.name)+xferCancelBtn(key));
     try{
       const r=await fetch('/api/upload?name='+encodeURIComponent(f.name)+'&to='+encodeURIComponent(curTarget())+'&token='+encodeURIComponent(TOKEN),{method:'POST',body:f,signal:ac.signal});
       const d=await r.json();
       const x=ACTIVE_XFER.get(key);
       if(x&&d.msg_id)x.msgId=d.msg_id; // 入队后仍可通过 msg_id 取消
-      if(d.error){dropCancelBtn(key);sysMsg('❌ '+f.name+': '+d.error);}
+      if(d.error){finish(false,d.error);sysMsg('❌ '+f.name+': '+d.error);}
       else sysMsg('✅ '+f.name+' 已开始传输');
     }catch(e){
       if(e&&e.name==='AbortError')return; // doCancelXfer 已提示
-      dropCancelBtn(key);
+      finish(false,'网络异常');
       sysMsg('❌ '+f.name+' 没送出去');
     }
   }
@@ -1458,28 +1473,31 @@ async function onFiles(files){
 // → 原图经 /api/upload 走 BLAKE3 文件管道（字节一致、去重/续传原样保留）
 // → 发送带 thumb 的消息，信封 msg_id 复用原图 msg_id → 对端点缩略图按 msg_id 懒加载原图。
 // 剪贴板图片（Ctrl+V 粘贴）没有文件名，自动给一个默认名。
-async function sendImageFile(f){
+async function sendImageFile(f,opts){
   if(!f)return;
   if(f.type&&!f.type.startsWith('image/')&&!f.name.endsWith('.png')&&!f.name.endsWith('.jpg')&&!f.name.endsWith('.jpeg')){sysMsg('只支持发送图片（📎 用于其他文件）');return;}
   const target=curTarget();
   if(!target){sysMsg('请先选择要发送的设备（点一下上方设备名字）');return;}
+  const fromClip=!!(opts&&opts.fromClip);
   // 剪贴板粘贴的图常有空名字 → 给默认名
   if(!f.name) f.name=(f.type==='image/png'?'剪贴板图片.png':(f.type==='image/jpeg'?'剪贴板图片.jpg':(f.type==='image/webp'?'剪贴板图片.webp':'剪贴板图片.png')));
   const url=URL.createObjectURL(f);
   const msgId='img_'+Date.now()+'_'+Math.random().toString(36).slice(2,7);
   const key=xferKey(),ac=new AbortController();
-  ACTIVE_XFER.set(key,{controller:ac,name:f.name});
   // 乐观渲染：本地直接预览原图；meta 用短名，避免长文件名撑破气泡
   const shortName=f.name.length>24?f.name.slice(0,22)+'…':f.name;
-  const row=bubble('me','<img class="img-thumb" onclick="window.open(\''+url+'\')" src="'+url+'"><span class="pending" id="p-'+msgId+'">·</span>'+xferCancelBtn(key),'图片发送中…');
+  const row=bubble('me','<img class="img-thumb" onclick="window.open(\''+url+'\')" src="'+url+'"><span class="pending" id="p-'+msgId+'">·</span>'+xferCancelBtn(key),(fromClip?'📋 剪贴板图片发送中…':'图片发送中…'));
   const metaEl=row.querySelector('.meta');
   const finishImg=(ok,title)=>{
     const span=document.getElementById('p-'+msgId);
     if(span){span.className=ok?'pending':'fail';span.textContent=ok?'✓':'✗';if(title)span.title=title;}
     dropCancelBtn(key);
     ACTIVE_XFER.delete(key);
-    if(metaEl)metaEl.textContent=ok?('已发送 · '+shortName):('发送失败 · '+shortName);
+    if(metaEl)metaEl.textContent=ok?((fromClip?'✓ 剪贴板图片已发送 · ':'✓ 已发送 · ')+shortName):('✗ 发送失败 · '+shortName);
   };
+  // v2.5.11：登记 finish，后端终态（progress done）也能收口这枚气泡
+  ACTIVE_XFER.set(key,{controller:ac,name:f.name,msgId:null,finish:finishImg});
+  if(fromClip)sysMsg('📋 正在发送剪贴板图片：'+f.name+'…');
   try{
     // v2.5.7：缩略图生成与上传并行，省掉一次 canvas 编码耗时
     const [thumb,up]=await Promise.all([
@@ -1558,12 +1576,13 @@ async function toggleInbox(){
   try{
     const d=await api('/api/inbox');          // 每次打开拉全量文件清单（含路径）
     INBOX=d.files||[];
-    // v2.3.1 兜底：已收到的图片全部通知媒体库扫描（幂等，已索引的不会重复）
+    // v2.5.9 兜底：已收到的图片 + 文件夹内图片全部通知媒体库扫描（幂等）
     if(window.ARLinkAndroid&&window.ARLinkAndroid.scanMedia){
       for(const f of INBOX){
         try{
           const fp=f.path||'';
-          if(/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(fp)) window.ARLinkAndroid.scanMedia(fp);
+          const isFolder=!!(f.is_dir||f.mime==='inode/directory');
+          if(fp&&(/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(fp)||isFolder)) window.ARLinkAndroid.scanMedia(fp);
         }catch(e){}
       }
     }
@@ -1572,11 +1591,15 @@ async function toggleInbox(){
   el.innerHTML=INBOX.length?INBOX.map((f,i)=>'<div class="inbox-item" onclick="revealPath(INBOX['+i+'].path)" title="点击打开所在文件夹"><span>'+(f.mime==='inode/directory'?'📁':'📄')+' '+escapeHtml(f.filename||'文件')+' <span style="font-size:11px;color:var(--muted)">'+(f.from?'来自 '+escapeHtml(f.from):'')+'</span></span><span class="size">'+(f.size>0&&f.mime!=='inode/directory'?(f.size/1024).toFixed(1)+'KB':'')+'</span></div>').join(''):'<div style="color:var(--muted);text-align:center;padding:10px">收件箱空空的</div>';
 }
 
-// 把收件箱绝对路径渲染成用户可读的「下载/ARLink/文件名」
+// 把收件箱绝对路径渲染成用户可读的「📁 下载/ARLink/文件名」
 function friendlyPath(p){
   if(!p)return '';
-  const m=p.match(/\/storage\/emulated\/0\/(.+)$/);
-  return m?('📁 下载/'+m[1]):p;
+  const m=p.match(/^\/storage\/emulated\/0\/(.+)$/);
+  if(!m)return p;
+  const rest=m[1];
+  // v2.5.11：安卓公共目录是 .../0/Download/ARLink/x → 显示「下载/ARLink/x」，不再重复成「下载/Download/...」
+  if(rest.startsWith('Download/'))return '📁 下载/'+rest.slice('Download/'.length);
+  return '📁 '+rest;
 }
 
 // 让系统文件管理器打开并选中收到的文件（Mac=Finder / Win=资源管理器 / Android=原生 Intent）
@@ -1607,6 +1630,23 @@ async function revealPath(p){
   }catch(e){sysMsg('⚠️ 打开失败，请到 下载/ARLink 文件夹里找（'+friendlyPath(p)+'）');}
 }
 
+// v2.5.9：安卓端图片气泡直达「Download/ARLink」下载目录（不依赖单文件路径，永远可用）
+function inboxJumpBtn(){
+  return (window.ARLinkAndroid&&window.ARLinkAndroid.revealInbox)
+    ?' <button style="font-size:12px;padding:3px 10px;cursor:pointer;margin-top:6px" onclick="revealInbox()">📂 下载目录</button>'
+    :'';
+}
+function revealInbox(){
+  if(window.ARLinkAndroid&&window.ARLinkAndroid.revealInbox){
+    try{
+      const r=window.ARLinkAndroid.revealInbox();
+      if(typeof r==='string'&&r.indexOf('fail:')===0)sysMsg('⚠️ '+r.slice(5));
+    }catch(e){sysMsg('⚠️ 打不开下载目录，请到文件管理器 → 下载 → ARLink 查看');}
+    return;
+  }
+  sysMsg('📁 文件在「下载/ARLink」文件夹里');
+}
+
 // 直接打开文件本身（Android=系统看图/阅读器；桌面端退回「打开文件夹并选中」）
 async function openFilePath(p){
   if(!p){sysMsg('⚠️ 这条记录没有文件路径');return;}
@@ -1627,30 +1667,90 @@ function fileBubble(d){
   // 先于 message 到达时把真正的图片气泡挡掉。普通文件才登记去重。
   // v2.3.1：图片类落盘后立即通知系统媒体库扫描 → 相册立即可见（仅 image/*，其他格式不动）
   const isImg=/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(d.filename||'')||(d.mime||'').startsWith('image/');
+  const isDir=!!d.is_dir||d.mime==='inode/directory';
+  const fromTxt=d.from?deviceName(d.from,d.from):'对端';
+  // v2.5.11：图片也要有接收提示。以前这里直接 return，收到图片在聊天流里毫无动静；
+  // 现在落盘后提示一行「收到 XX 的图片：名 · 已保存到 …」，气泡（缩略图）由带 thumb 的 message 渲染。
   if(isImg){
-    // 图片气泡由带 thumb 的 message 渲染；此处只查不登记，避免挡掉随后到达的图片消息
-    if(d.msg_id&&SEEN_MSG.has(d.msg_id))return;
+    const nKey=(d.msg_id?'m:'+d.msg_id:'p:'+(d.path||d.filename||''));
+    if(RECV_NOTICE.has(nKey))return;
+    RECV_NOTICE.add(nKey);
+    if(d.msg_id)IMG_RECV[d.msg_id]={path:d.path||'',name:d.filename||''};
   }else if(d.msg_id&&seenOnce(d.msg_id))return;
   if(window.ARLinkAndroid&&window.ARLinkAndroid.scanMedia){
     try{
       const sp=d.path||'';
-      if(/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(sp)) window.ARLinkAndroid.scanMedia(sp);
+      // 文件夹解包后的照片也要进图库（Kotlin 桥递归扫描）
+      if(sp&&(/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(sp)||isDir)) window.ARLinkAndroid.scanMedia(sp);
     }catch(e){}
   }
-  if(isImg)return;
+  if(isImg){
+    if(d.msg_id)refreshImgActions(d.msg_id);
+    const loc=friendlyPath(d.path||'');
+    sysMsg('🖼 收到来自 '+fromTxt+' 的图片：'+(d.filename||'图片')+(loc?' · 已保存到 '+loc:'')+(window.ARLinkAndroid?'（相册已同步）':''));
+    return;
+  }
   const i=FILE_PATHS.push(d.path||'')-1;
-  const isDir=!!d.is_dir||d.mime==='inode/directory';
   const icon=isDir?'📁':'📄';
   const label=isDir?'文件夹':'文件';
   const btn='margin-top:6px;margin-right:6px;font-size:12px;padding:4px 12px;cursor:pointer';
-  // 文件多给一个「打开文件」入口：安卓上点「打开文件夹」常常只是想看这个文件本身
+  const cIdx=COPY_PATH.push(d.path||'')-1;
+  // 文件多给一个「打开文件」入口；「📋 复制」把文件/文件夹放进系统剪贴板（安卓 content://）。
   const actions='<br><button style="'+btn+'" onclick="revealPath(FILE_PATHS['+i+'])">📂 打开'+(isDir?'该文件夹':'文件夹')+'</button>'+
-    (isDir?'':'<button style="'+btn+'" onclick="openFilePath(FILE_PATHS['+i+'])">👁 打开文件</button>');
+    (isDir?'':'<button style="'+btn+'" onclick="openFilePath(FILE_PATHS['+i+'])">👁 打开文件</button>')+
+    '<button style="'+btn+'" onclick="copyFileFromClip(\'file\','+cIdx+')">📋 复制'+(isDir?'文件夹':'文件')+'</button>';
   // 路径文字必须完整显示：这是所有品牌的兜底，打不开文件夹时用户也能自己找到
   const locationMeta=(d.from?('来自 '+deviceName(d.from,d.from)+' · '):'')+friendlyPath(d.path);
   bubble('peer',icon+' '+escapeHtml(d.filename||label)+(!isDir&&d.size?' <span style="color:var(--muted);font-size:12px">('+(d.size/1024).toFixed(1)+'KB)</span>':'')+
     actions,
     locationMeta);
+  // 气泡本身就是接收提示；后台收到时另有原生通知（notify.rs）
+}
+
+// ═══════════ 接收端提示 + 复制到剪贴板（v2.5.11） ═══════════
+// 接收提示：图片落盘（new_file）后给一条系统提示行；文件/文件夹由气泡本身提示。
+// 复制：Android 走 window.ARLinkAndroid.copyToClipboard(kind, value)（FileProvider content:// 或纯文本，
+// 别的 App 可直接粘贴）；桌面端走 POST /api/clipboard（后端 pbcopy/osascript/PowerShell）。
+const IMG_RECV={};            // 图片 file msg_id -> {path,name}（new_file 落盘后登记）
+const RECV_NOTICE=new Set();  // 图片接收提示去重（独立于 SEEN_MSG，避免挡住图片气泡）
+const COPY_TEXT=[];           // 文本池：按钮 onclick 用索引引用，免转义
+const COPY_PATH=[];           // 路径池：同上
+function copyBtnStyle(){return 'font-size:12px;padding:3px 10px;cursor:pointer;margin-top:6px;margin-left:6px';}
+
+// 图片气泡操作区：落盘路径一到就补「📋 复制图片」按钮；安卓再加「📂 下载目录」
+function imgActions(msgId){
+  const info=msgId?IMG_RECV[msgId]:null;
+  let h='';
+  if(info&&info.path){
+    const idx=COPY_PATH.push(info.path)-1;
+    h+='<button style="'+copyBtnStyle()+'" onclick="copyFileFromClip(\'image\','+idx+')">📋 复制图片</button>';
+  }
+  return h+inboxJumpBtn();
+}
+function refreshImgActions(msgId){
+  if(!msgId)return;
+  const el=document.getElementById('ia-'+msgId);
+  if(el)el.innerHTML=imgActions(msgId);
+}
+function copyTextFromClip(idx){doCopy('text',{text:COPY_TEXT[idx]||''});}
+function copyFileFromClip(kind,idx){doCopy(kind,{path:COPY_PATH[idx]||''});}
+async function doCopy(kind,payload){
+  // Android：原生桥优先（WebView 里 navigator.clipboard 不可用；content:// Uri 才能被别的 App 粘贴）
+  if(window.ARLinkAndroid&&window.ARLinkAndroid.copyToClipboard){
+    try{
+      const r=window.ARLinkAndroid.copyToClipboard(kind,kind==='text'?(payload.text||''):(payload.path||''));
+      if(typeof r==='string'){
+        if(r.indexOf('fail:')===0){sysMsg('⚠️ 复制失败：'+r.slice(5));return;}
+        sysMsg('📋 '+r.slice(3));
+        return;
+      }
+    }catch(e){/* 桥异常 → 走后端兜底 */}
+  }
+  try{
+    const r=await api('/api/clipboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:kind,text:payload.text||'',path:payload.path||''})});
+    if(r.error||r.copied===false){sysMsg('⚠️ 复制失败：'+(r.error||'未知错误'));return;}
+    sysMsg('📋 '+(r.message||'已复制到剪贴板'));
+  }catch(e){sysMsg('⚠️ 复制失败：'+((e&&e.message)||'网络异常'));}
 }
 
 // ═══════════ 别名 ═══════════
@@ -1672,17 +1772,24 @@ function seenOnce(id){
 }
 function renderPeerMsg(d,isGroup){
   if(seenOnce(d.msg_id))return;
+  renderPeerMsgBubble(d,isGroup);
+}
+// v2.5.11：拆分渲染（不登记去重），SSE 实时消息与轮询补拉共用同一套气泡 + 复制按钮。
+function renderPeerMsgBubble(d,isGroup){
   document.getElementById('empty-state').classList.add('hidden');
   chat().style.display='flex';
   // v2.5.6：轮询补拉 / 群聊消息同样还原图片缩略图，避免 SSE 断线时图片降级成文件名
   const meta=(d.from||'')+(d.text?' · '+escapeHtml(d.text):'')+(isGroup?' 群聊':'');
   if(d.thumb){
-    bubble('peer','<img class="img-thumb" onclick="viewOrig(\''+escapeHtml(d.msg_id||'')+'\')" src="'+d.thumb+'">',meta);
+    const mid=escapeHtml(d.msg_id||'');
+    bubble('peer','<img class="img-thumb" onclick="viewOrig(\''+mid+'\')" src="'+d.thumb+'"><span id="ia-'+mid+'">'+imgActions(d.msg_id||'')+'</span>',meta);
   }else if(d.file_msg_id||/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(d.text||'')){
     // v2.5.7 兜底：老版/缩略图生成失败的图片消息，给「点开看原图」入口，不留空气泡
-    bubble('peer','🖼 '+escapeHtml(d.text||'图片')+' <button style="font-size:12px;padding:3px 10px;cursor:pointer" onclick="viewOrig(\''+escapeHtml(d.file_msg_id||d.msg_id||'')+'\')">查看图片</button>',meta);
+    const mid=escapeHtml(d.file_msg_id||d.msg_id||'');
+    bubble('peer','🖼 '+escapeHtml(d.text||'图片')+' <button style="font-size:12px;padding:3px 10px;cursor:pointer" onclick="viewOrig(\''+mid+'\')">查看图片</button><span id="ia-'+mid+'">'+imgActions(d.file_msg_id||d.msg_id||'')+'</span>',meta);
   }else{
-    bubble('peer',(isGroup?'📢 ':'💬 ')+escapeHtml(d.text||''),d.from||(isGroup?' 群聊 ·':''));
+    const ti=COPY_TEXT.push(d.text||'')-1;
+    bubble('peer',(isGroup?'📢 ':'💬 ')+escapeHtml(d.text||'')+' <button style="'+copyBtnStyle()+'" onclick="copyTextFromClip('+ti+')">📋 复制</button>',d.from||(isGroup?' 群聊 ·':''));
   }
 }
 
@@ -1771,13 +1878,9 @@ document.addEventListener('keydown',e=>{
       // 叠加 new_file 事件 → 同一条图片出现「图片+文件+文字」三条。登记后轮询去重跳过。
       if(seenOnce(d.msg_id))return;
       openChat();
-      if(d.thumb){
-        bubble('peer','<img class="img-thumb" onclick="viewOrig(\''+d.msg_id+'\')" src="'+d.thumb+'">',(d.from||'')+(d.text?' · '+escapeHtml(d.text):''));
-      }else if(/\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(d.text||'')){
-        bubble('peer','🖼 '+escapeHtml(d.text||'图片')+' <button style="font-size:12px;padding:3px 10px;cursor:pointer" onclick="viewOrig(\''+d.msg_id+'\')">查看图片</button>',d.from||'');
-      }else{
-        bubble('peer','💬 '+escapeHtml(d.text||''),d.from||'');
-      }});
+      // v2.5.11：统一走 renderPeerMsgBubble（含图片复制按钮 / 文字复制按钮）
+      renderPeerMsgBubble(d,false);
+    });
     es.addEventListener('update_available',e=>{const d=J(e);if(!d||!d.version)return;
       UB_INFO=d;
       document.getElementById('ub-version').textContent='v'+d.version;
@@ -1804,7 +1907,16 @@ document.addEventListener('keydown',e=>{
       }
       fetchInfo();});
     es.addEventListener('progress',e=>{const d=J(e);if(!d)return;
-      if(d.done)sysMsg('✅ 文件发送完成：'+(d.filename||''));
+      if(d.done){
+        const ok=d.ok!==false;
+        // v2.5.10：后端任务终态——把对应发送气泡标成「已发送/发送失败」并撤掉取消按钮
+        for(const [k,x] of [...ACTIVE_XFER]){
+          if(x.msgId&&x.msgId===d.msg_id){if(x.finish)x.finish(ok,d.error);else dropCancelBtn(k);}
+        }
+        const pb=document.getElementById('progress-bar');if(pb)pb.classList.add('hidden');
+        if(ok)sysMsg('✅ 发送完成：'+(d.filename||''));
+        else sysMsg('❌ 发送失败：'+(d.filename||'')+(d.error?'（'+d.error+'）':''));
+      }
       else if(d.percent!==undefined)sProgress(d.filename||'',d.percent);});
     es.addEventListener('cancelled',e=>{const d=J(e);if(!d)return;
       for(const [k,x] of ACTIVE_XFER)if(x.msgId===d.msg_id)dropCancelBtn(k);});
@@ -1881,7 +1993,10 @@ let dragCounter=0;
 document.addEventListener('dragenter',e=>{e.preventDefault();dragCounter++;document.getElementById('drop-mask').classList.add('on');});
 document.addEventListener('dragleave',e=>{e.preventDefault();dragCounter--;if(dragCounter<=0){dragCounter=0;document.getElementById('drop-mask').classList.remove('on');}});
 document.addEventListener('dragover',e=>e.preventDefault());
-document.addEventListener('drop',e=>{e.preventDefault();dragCounter=0;document.getElementById('drop-mask').classList.remove('on');if(e.dataTransfer.files.length)onFiles(e.dataTransfer.files);});
+document.addEventListener('drop',e=>{e.preventDefault();dragCounter=0;document.getElementById('drop-mask').classList.remove('on');
+  if(e.dataTransfer.files.length)onFiles(e.dataTransfer.files);
+  else if([...(e.dataTransfer.items||[])].some(it=>it.kind==='file'))sysMsg('⚠️ 浏览器模式无法读取文件夹路径，请改用 ARLink 应用窗口拖入，或点「附件」选择');
+});
 
 // 定期刷新设备列表
 setInterval(fetchInfo,8000);
@@ -1904,7 +2019,7 @@ startInboxPoll();
     if(!imgFile&&files.length&&files[0].type&&files[0].type.startsWith('image/')) imgFile=files[0];
     if(imgFile){
       e.preventDefault();           // 阻止把图片作为文本塞进输入框
-      sendImageFile(imgFile);
+      sendImageFile(imgFile,{fromClip:true});
     }
     // 没有图片 → 不拦截，走浏览器默认文本粘贴
   });

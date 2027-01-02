@@ -1033,6 +1033,7 @@ pub async fn auto_reconnect(state: Arc<AppState>) {
                 if !lan_reachable {
                     tracing::debug!("跳过无 LAN 地址的跨网节点 {node_id}（安卓端不走 iroh）");
                 }
+                let _ = was_online; // 仅桌面分支使用，显式消费消除安卓 target 警告
                 continue;
             }
             #[cfg(not(target_os = "android"))]
@@ -1369,18 +1370,22 @@ pub async fn load_known_peers(state: &Arc<AppState>) {
             continue;
         }
         // v2.0 优先：仅凭 NodeId 经 iroh 跨网复连；失败再回退 TCP（同网旧设备）。
-        if !p.node_id.is_empty() {
-            match iroh_handshake(state, &p.node_id).await {
-                Ok(()) => continue,
-                Err(e) => tracing::debug!("启动 iroh 复连 {} 失败，回退 TCP: {e}", p.node_id),
-            }
-        }
-        // 回退 TCP：仅当有有效 LAN 地址（跨网占位 0.0.0.0:0 无法 TCP 连接）。
-        if p.ip != IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-            && p.tcp_port != 0
-            && let Err(e) = manual_connect(state, p.ip, p.tcp_port, p.api_port).await
+        // 安卓端已在上面 continue，用 cfg 排除而非留死代码（消除 unreachable_code 警告）。
+        #[cfg(not(target_os = "android"))]
         {
-            tracing::debug!("启动重连已知设备 {}:{} 失败: {e}", p.ip, p.tcp_port);
+            if !p.node_id.is_empty() {
+                match iroh_handshake(state, &p.node_id).await {
+                    Ok(()) => continue,
+                    Err(e) => tracing::debug!("启动 iroh 复连 {} 失败，回退 TCP: {e}", p.node_id),
+                }
+            }
+            // 回退 TCP：仅当有有效 LAN 地址（跨网占位 0.0.0.0:0 无法 TCP 连接）。
+            if p.ip != IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                && p.tcp_port != 0
+                && let Err(e) = manual_connect(state, p.ip, p.tcp_port, p.api_port).await
+            {
+                tracing::debug!("启动重连已知设备 {}:{} 失败: {e}", p.ip, p.tcp_port);
+            }
         }
     }
 }

@@ -102,17 +102,42 @@ print('    ✓ 解压权限/签名/UTF-8 标志全部通过')
 # ─────────────────────────── Windows ───────────────────────────
 pack_win() {
   EXE="$ROOT/target/x86_64-pc-windows-msvc/release/arlink2.exe"
+  # 上游 xwin SDK 缺 x86_64 headers 时的标准兜底：mingw-w64 + gnu target
+  if [ ! -f "$EXE" ] && [ -f "$ROOT/target/x86_64-pc-windows-gnu/release/arlink2.exe" ]; then
+    EXE="$ROOT/target/x86_64-pc-windows-gnu/release/arlink2.exe"
+    echo "==> [Win] 使用 mingw-w64 (gnu) 交叉编译产物"
+  fi
   if [ ! -f "$EXE" ]; then
     echo "❌ 找不到 $EXE，请先运行："
     echo "   RUSTC_WRAPPER= SDKROOT= cargo xwin build --release --target x86_64-pc-windows-msvc"
+    echo "   或兜底：RUSTC_WRAPPER= SDKROOT= cargo build --release --target x86_64-pc-windows-gnu"
     return 1
   fi
   echo "==> [Win] 打包 zip ..."
   rm -rf "$DIST/win-stage"
   mkdir -p "$DIST/win-stage"
   cp "$EXE" "$DIST/win-stage/ARLink.exe"
+  # 官方 webview2-com-sys 源码 crate：`target_env = "msvc"` 会静态链接
+  # WebView2LoaderStatic.lib（单 exe、零额外 DLL）；只有 `not(target_env = "msvc")`
+  # （mingw gnu 兜底）才动态 import WebView2Loader.dll。按 PE 导入表实测，不凭猜测。
+  NEED_LOADER=0
+  if strings "$EXE" | grep -q 'WebView2Loader\.dll'; then NEED_LOADER=1; fi
+  if [ "$NEED_LOADER" = 1 ]; then
+    LOADER="$(ls $HOME/.cargo/registry/src/*/webview2-com-sys-0.39.*/x64/WebView2Loader.dll 2>/dev/null | head -1 || true)"
+    if [ -n "$LOADER" ] && [ -f "$LOADER" ]; then
+      cp "$LOADER" "$DIST/win-stage/WebView2Loader.dll"
+      echo "    ✓ 该 exe 依赖 WebView2Loader.dll，已附带 ($(stat -f%z "$LOADER") 字节)"
+    else
+      echo "❌ 该 exe 依赖 WebView2Loader.dll，但找不到文件"
+      return 1
+    fi
+  else
+    echo "    ✓ MSVC 静态链接 WebView2LoaderStatic，单 exe 无需附带 DLL"
+  fi
   "$PY" -c "
 src = open('$README', encoding='utf-8').read()
+if $NEED_LOADER == 1:
+    src += '\n4. 别删 exe 旁边的 WebView2Loader.dll，少了它程序打不开（Win10/11 一般自带 WebView2 运行时，若仍提示缺组件请装微软 Edge WebView2 运行时）。\n'
 open('$DIST/win-stage/首次打开必看.txt', 'w', encoding='utf-8', newline='\r\n').write(src)
 print('    ✓ 说明文件已转 CRLF')
 "

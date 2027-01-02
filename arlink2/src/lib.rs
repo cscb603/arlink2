@@ -14,6 +14,7 @@
 pub mod ai_mcp;
 #[cfg(feature = "webui")]
 pub mod api;
+pub mod clipboard;
 pub mod cloud_box;
 pub mod dedup;
 pub mod discover;
@@ -21,11 +22,13 @@ pub mod error;
 pub mod iroh_node;
 pub mod message;
 pub mod netprobe;
+pub mod notify;
 pub mod path_util;
 pub mod peer;
 pub mod pipe;
 pub mod resume;
 pub mod scheduler;
+pub mod send_image;
 #[cfg(feature = "snapshot")]
 pub mod snapshot;
 #[cfg(feature = "webui")]
@@ -360,7 +363,7 @@ pub async fn bootstrap(args: &Args) -> error::Result<(Arc<AppState>, String, u16
 
     let node_id_str = iroh.node_id().to_string();
     let short = &node_id_str[node_id_str.len().saturating_sub(4)..];
-    let pairing_code = format!("{}-{}", &args.device[..3].to_uppercase(), short);
+    let pairing_code = format!("{}-{}", args.device[..3].to_uppercase(), short);
 
     let scheduler = Arc::new(crate::scheduler::Scheduler::new(&dirs.root).await);
     let (allowlist_only, allowlist_devices) = load_allowlist(&dirs.root);

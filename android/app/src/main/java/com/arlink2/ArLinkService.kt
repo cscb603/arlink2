@@ -69,6 +69,8 @@ class ArLinkService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        // v2.5.11：接收端原生通知 + 相册扫描（Rust 落盘后经 JNI 回调 ArLinkNotify）
+        ArLinkNotify.init(applicationContext)
         // v2.2.5：启动时先持锁（Activity 正在拉起），并挂上后台间歇调度。
         acquireMulticastLock()
         lockHandler.postDelayed(acquireLockRunnable, MULTICAST_IDLE_INTERVAL_MS)

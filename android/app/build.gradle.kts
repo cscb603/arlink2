@@ -12,8 +12,8 @@ android {
         minSdk = 24
         targetSdk = 34
         // v2.3.2：新增「分组(换组码)」与「设备拉黑」
-        versionCode = 17
-        versionName = "2.5.8"
+        versionCode = 20
+        versionName = "2.5.11"
 
         // 锁 NDK r28：保证 16KB 页对齐，Android 15 新机（三星 S24 等）不闪退
         ndkVersion = "28.2.13676358"

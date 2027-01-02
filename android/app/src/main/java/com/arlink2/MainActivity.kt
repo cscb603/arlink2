@@ -821,12 +821,10 @@ class MainActivity : AppCompatActivity() {
         @android.webkit.JavascriptInterface
         fun isAvailable(): Boolean = true
 
-        // v2.3.1：图片类落盘后通知系统媒体库（MediaStore）扫描该文件，
-        // 让系统相册（小米图库等）立即可见，并按文件夹聚合成「ARLink」相册。
-        // 仅扫描 image 类型，文档/其他文件原样不动（满足「其他格式和文件不变」）。
-        // 非图片直接返回 skip，不触碰媒体库。
-        // 注意：MediaScannerConnection.scanFile 是系统服务在后台扫描，不需主线程派发，
-        // 也不要求 App 持有写权限——它只是通知系统"这里有新文件请索引"。
+        // v2.5.9：图片/文件夹落盘后通知系统媒体库（MediaStore）扫描。
+        // 支持目录递归（文件夹 tar 解包出来的照片也要进图库），一次批量 scanFile 更高效。
+        // 仅扫描 image 类型，文档/其他文件原样不动；非图片直接返回 skip，不触碰媒体库。
+        // MediaScannerConnection.scanFile 由系统服务后台扫描，不需主线程，也不要求写权限。
         @android.webkit.JavascriptInterface
         fun scanMedia(path: String): String {
             if (!isInsideInbox(path)) {
@@ -835,18 +833,90 @@ class MainActivity : AppCompatActivity() {
             }
             return try {
                 val f = java.io.File(path).canonicalFile
-                if (!f.exists() || !f.isFile) return "fail:文件不存在"
-                val mime = guessImageMime(f.name) ?: return "skip:非图片"
+                if (!f.exists()) return "fail:文件不存在"
+                val paths = mutableListOf<String>()
+                val mimes = mutableListOf<String>()
+                fun collect(file: java.io.File, depth: Int) {
+                    if (depth > 12) return
+                    if (file.isDirectory) {
+                        val kids = file.listFiles() ?: return
+                        for (k in kids) collect(k, depth + 1)
+                    } else if (file.isFile) {
+                        val m = guessImageMime(file.name) ?: return
+                        paths.add(file.absolutePath)
+                        mimes.add(m)
+                    }
+                }
+                collect(f, 0)
+                if (paths.isEmpty()) return "skip:非图片"
                 MediaScannerConnection.scanFile(
                     this@MainActivity.applicationContext,
-                    arrayOf(f.absolutePath),
-                    arrayOf(mime),
+                    paths.toTypedArray(),
+                    mimes.toTypedArray(),
                     null
                 )
-                Log.i(TAG, "scanMedia: 已通知媒体库扫描 ${f.absolutePath} ($mime)")
-                "ok:已扫描"
+                Log.i(TAG, "scanMedia: 已通知媒体库扫描 ${paths.size} 张图片 (根=${f.absolutePath})")
+                "ok:已扫描${paths.size}张"
             } catch (e: Exception) {
                 Log.w(TAG, "scanMedia 异常: ${e.message}")
+                "fail:${e.message}"
+            }
+        }
+
+        /** v2.5.9：一键直达公共下载目录（Download/ARLink），供图片气泡「📂 下载目录」按钮使用。 */
+        @android.webkit.JavascriptInterface
+        fun revealInbox(): String {
+            val dir = resolveInboxDir()
+            runOnUiThread {
+                val result = FileReveal.reveal(this@MainActivity, dir)
+                Log.i(TAG, "revealInbox 结果: $result")
+                if (result.startsWith("fail:")) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        result.removePrefix("fail:"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            return "ok:已受理"
+        }
+
+        // v2.5.11：接收端「📋 复制」桥。前端优先调这里（Android 10+ 剪贴板只能在有焦点的前台 App 写）；
+        // kind = "text" → 纯文本；"image" / "file" → 收件箱内文件转 FileProvider content:// Uri 放入剪贴板。
+        // 直接返回结果字符串（ok:… / fail:…），前端据此弹 toast，不依赖异步回调。
+        @android.webkit.JavascriptInterface
+        fun copyToClipboard(kind: String, value: String): String {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                when (kind.lowercase()) {
+                    "text" -> {
+                        if (value.isEmpty()) return "fail:没有可复制的文字"
+                        cm.setPrimaryClip(ClipData.newPlainText("ARLink", value))
+                        Log.i(TAG, "copyToClipboard: 已复制文字 ${value.length} 字")
+                        "ok:已复制文字到剪贴板，可直接粘贴"
+                    }
+                    "image", "file" -> {
+                        if (value.isBlank()) return "fail:没有文件路径"
+                        if (!isInsideInbox(value)) {
+                            Log.w(TAG, "copyToClipboard 拒绝越界路径: $value")
+                            return "fail:只能复制收件箱内的文件"
+                        }
+                        val f = File(value).canonicalFile
+                        if (!f.isFile) return "fail:文件不存在"
+                        val uri: Uri = androidx.core.content.FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "${packageName}.fileprovider",
+                            f
+                        )
+                        val label = if (kind.lowercase() == "image") "ARLink 图片" else "ARLink 文件"
+                        cm.setPrimaryClip(ClipData.newUri(contentResolver, label, uri))
+                        Log.i(TAG, "copyToClipboard: 已复制 $kind → $uri (${f.name})")
+                        if (kind.lowercase() == "image") "ok:已复制图片到剪贴板，可直接粘贴" else "ok:已复制文件到剪贴板，可直接粘贴"
+                    }
+                    else -> "fail:不支持的复制类型 $kind"
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "copyToClipboard 异常: ${e.message}")
                 "fail:${e.message}"
             }
         }

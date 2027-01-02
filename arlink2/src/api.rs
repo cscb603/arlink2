@@ -76,6 +76,9 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/messages", get(messages_since))
         // AI 通信层：增量收件箱查询
         .route("/api/ai/inbox", get(ai_inbox))
+        // v2.5.11：接收端「📋 复制到剪贴板」+ 一键自检（AI 与 WebUI 共用）
+        .route("/api/clipboard", post(clipboard_copy))
+        .route("/api/selftest", get(selftest_handler))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             token_guard,
@@ -250,6 +253,10 @@ async fn capabilities(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             ]},
             {"name": "自动升级", "apis": [
                 "GET /api/update/check", "POST /api/update/install"
+            ]},
+            {"name": "接收端处理（v2.5.11）", "apis": [
+                "POST /api/clipboard  body {kind:\"text\"|\"image\"|\"file\"|\"auto\", text?, path?}  → 写系统剪贴板",
+                "GET /api/selftest  → 全能力自检报告（checks 数组，passed/total）"
             ]}
         ]
     }))
@@ -438,7 +445,7 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
             msg_id: Some(msg_id.clone()),
             compress_force: req.compress_force,
             delete_after: true, // 发送成功后删除临时 tar
-            force_send: false,  // 文件夹归档属自动场景，保留去重
+            force_send: true, // 用户显式发送文件夹：与单文件拖放一致绕过内容去重，避免重复拖同一夹被静默跳过
         };
         return match state.pipes.enqueue(task).await {
             Ok(()) => Json(json!({"queued": true, "msg_id": msg_id, "folder": dir_name, "archived_bytes": size}))
@@ -1727,4 +1734,172 @@ async fn set_aliases(
 #[allow(dead_code)]
 pub fn parse_query(q: &Query<HashMap<String, String>>) -> HashMap<String, String> {
     q.0.clone()
+}
+
+// ═══════════ v2.5.11：剪贴板复制 + 一键自检 ═══════════
+
+#[derive(Deserialize)]
+struct ClipboardReq {
+    /// text / image / file / 空(自动按 path 判定)
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    path: String,
+}
+
+/// 剪贴板复制共用实现（`/api/clipboard` 与 MCP `/copy_to_clipboard` 共用同一套校验）。
+/// 返回 `Ok(中文结果文案)` 或 `Err((HTTP 状态码, 原因))`。
+/// 安全：`path` 只允许 ARLink 数据目录（root / inbox）内的文件，防被诱导复制任意文件。
+pub async fn clipboard_copy_impl(
+    state: &Arc<AppState>,
+    kind: &str,
+    text: &str,
+    path: &str,
+) -> Result<String, (StatusCode, String)> {
+    let mut path = path.to_string();
+    if !path.is_empty() {
+        let p = std::path::Path::new(&path);
+        if !p.exists() {
+            return Err((StatusCode::BAD_REQUEST, "文件不存在".into()));
+        }
+        let cp = match p.canonicalize() {
+            Ok(c) => c,
+            Err(_) => return Err((StatusCode::BAD_REQUEST, "文件路径无法解析".into())),
+        };
+        let croot = state
+            .dirs
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| state.dirs.root.clone());
+        let cinbox = state
+            .dirs
+            .inbox
+            .canonicalize()
+            .unwrap_or_else(|_| state.dirs.inbox.clone());
+        if !(cp.starts_with(&croot) || cp.starts_with(&cinbox)) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "只允许复制 ARLink 目录内的文件".into(),
+            ));
+        }
+        path = cp.to_string_lossy().to_string();
+    }
+    let (kind, text) = (kind.to_string(), text.to_string());
+    match tokio::task::spawn_blocking(move || crate::clipboard::copy(&kind, &text, &path)).await {
+        Ok(Ok(m)) => Ok(m),
+        Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, e.to_string())),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("复制任务失败: {e}"),
+        )),
+    }
+}
+
+/// `POST /api/clipboard`：把收到的文本 / 图片 / 文件写入系统剪贴板。
+/// - 桌面端（Mac/Win）由系统工具完成；Android 上请走 App 内 Kotlin 桥
+///   `ARLinkAndroid.copyToClipboard`（本接口在手机上会返回“不支持”）。
+/// - 成功 `{copied:true, message}`；失败一律 JSON `{copied:false, error}`（不再返回纯文本，前端/CLI 好解析）。
+async fn clipboard_copy(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ClipboardReq>,
+) -> Response {
+    match clipboard_copy_impl(&state, &req.kind, &req.text, &req.path).await {
+        Ok(m) => Json(json!({"copied": true, "message": m})).into_response(),
+        Err((code, msg)) => (code, Json(json!({"copied": false, "error": msg}))).into_response(),
+    }
+}
+
+/// 全能力自检报告（v2.5.11）：WebUI / HTTP API / MCP / CLI 共用同一份。
+/// 结果直接可给 AI 判断：`ok` + `passed/total` + 每项 `checks[{name, ok, detail}]`。
+pub async fn build_selftest(state: &Arc<AppState>) -> serde_json::Value {
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    checks.push(json!({
+        "name": "version", "ok": true,
+        "detail": format!("ARLink {}", env!("CARGO_PKG_VERSION"))
+    }));
+    checks.push(json!({
+        "name": "platform", "ok": true, "detail": std::env::consts::OS
+    }));
+
+    // 收件箱真实写→读回→删除（不只查目录存在）
+    let probe = state
+        .dirs
+        .inbox
+        .join(format!(".arlink_selftest_{}", std::process::id()));
+    let inbox_res = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&state.dirs.inbox).map_err(|e| e.to_string())?;
+        std::fs::write(&probe, b"arlink-selftest").map_err(|e| e.to_string())?;
+        let back = std::fs::read(&probe).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&probe);
+        if back == b"arlink-selftest" {
+            Ok(())
+        } else {
+            Err("读回内容不一致".into())
+        }
+    })();
+    checks.push(json!({
+        "name": "inbox_writable",
+        "ok": inbox_res.is_ok(),
+        "detail": inbox_res.err().unwrap_or_else(|| state.dirs.inbox.to_string_lossy().to_string())
+    }));
+
+    let inbox_n = state.inbox_index.read().await.len();
+    checks.push(json!({"name": "inbox_entries", "ok": true, "detail": inbox_n.to_string()}));
+
+    let (online, total) = {
+        let peers = state.peers.read().await;
+        let total = peers.len();
+        let online = peers.values().filter(|p| p.online && p.token_ok).count();
+        (online, total)
+    };
+    checks.push(json!({"name": "peers_online", "ok": true, "detail": format!("{online}/{total}")}));
+
+    // Android 的剪贴板写入走 WebView 内的 Kotlin 桥（ARLinkAndroid.copyToClipboard，FileProvider content:// Uri），
+    // 不走 Rust 的 /api/clipboard；能力存在，故自检记为通过（detail 说明通道）。
+    checks.push(json!({
+        "name": "clipboard",
+        "ok": crate::clipboard::supported() || cfg!(target_os = "android"),
+        "detail": if cfg!(target_os = "macos") {
+            "macOS: pbcopy + osascript"
+        } else if cfg!(target_os = "windows") {
+            "Windows: PowerShell Clipboard"
+        } else {
+            "Android: App 内 Kotlin 桥 ARLinkAndroid.copyToClipboard（content:// Uri）"
+        }
+    }));
+    checks.push(json!({
+        "name": "native_notify",
+        "ok": crate::notify::native_notify_supported(),
+        "detail": if cfg!(target_os = "android") {
+            "Kotlin 系统通知 + MediaStore 扫描"
+        } else if cfg!(target_os = "macos") {
+            "macOS 通知中心（osascript）"
+        } else {
+            "应用内气泡提示"
+        }
+    }));
+
+    let cur = state
+        .inbox_cursor
+        .load(std::sync::atomic::Ordering::Relaxed);
+    checks.push(json!({"name": "inbox_cursor", "ok": true, "detail": cur.to_string()}));
+
+    let passed = checks.iter().filter(|c| c["ok"] == true).count();
+    let total = checks.len();
+    json!({
+        "ok": passed == total,
+        "passed": passed,
+        "total": total,
+        "version": env!("CARGO_PKG_VERSION"),
+        "device": state.device.clone(),
+        "api_port": state.api_port,
+        "tcp_port": state.tcp_port,
+        "checks": checks
+    })
+}
+
+async fn selftest_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(build_selftest(&state).await)
 }

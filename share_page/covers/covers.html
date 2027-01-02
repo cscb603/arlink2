@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#FBF9F5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;color:#24303C;margin:0;display:flex;flex-direction:column;gap:40px;align-items:center}
+body.only{background:#FBF9F5;padding:0;gap:0;display:block}
+body.only .card{display:none;box-shadow:none}
+body.only #c1:target,body.only #c2:target,body.only #c3:target{display:flex}
+.card{position:relative;overflow:hidden;box-shadow:0 8px 30px rgba(36,48,60,.08)}
+/* 1. 方图 1080x1080：转发卡片 / 朋友圈封面 */
+.c1{width:1080px;height:1080px;background:#FBF9F5;display:flex;flex-direction:column;justify-content:space-between;padding:76px 80px}
+.c1 .tag{font-size:26px;letter-spacing:.24em;color:#8A6E49;font-weight:700}
+.c1 h1{font-size:104px;line-height:1.22;letter-spacing:-.04em;font-weight:800;margin-top:28px}
+.c1 h1 span{color:#4E7AA3}
+.c1 .mid{flex:1;display:flex;align-items:center;justify-content:center;margin:10px 0}
+.c1 .mid img{width:520px;height:520px;object-fit:cover;border-radius:20px;border:1px solid #DDE4EC}
+.c1 .bot{display:flex;align-items:baseline;justify-content:space-between;border-top:1px solid #DDE4EC;padding-top:30px}
+.c1 .bot .l{font-size:30px;color:#4C5D6F;line-height:1.5}
+.c1 .bot .r{font-size:24px;color:#7D8C9C;letter-spacing:.08em}
+/* 2. 横图 1200x630：公众号/链接分享头图 */
+.c2{width:1200px;height:630px;background:#EEF4FA;display:grid;grid-template-columns:1.1fr .9fr;padding:66px 70px;gap:40px;align-items:center}
+.c2 .tag{font-size:22px;letter-spacing:.22em;color:#8A6E49;font-weight:700;margin-bottom:24px}
+.c2 h1{font-size:84px;line-height:1.24;letter-spacing:-.035em;font-weight:800}
+.c2 h1 span{color:#4E7AA3}
+.c2 p{font-size:28px;color:#4C5D6F;margin-top:30px;line-height:1.6}
+.c2 .imgwrap{height:100%;display:flex;align-items:center}
+.c2 img{width:100%;height:470px;object-fit:cover;border-radius:18px;border:1px solid #DDE4EC}
+/* 3. 竖图 900x1200：朋友圈单图/海报 */
+.c3{width:900px;height:1200px;background:#FBF9F5;display:flex;flex-direction:column;padding:72px 68px}
+.c3 .tag{font-size:24px;letter-spacing:.22em;color:#8A6E49;font-weight:700}
+.c3 h1{font-size:92px;line-height:1.22;letter-spacing:-.04em;font-weight:800;margin:28px 0 36px}
+.c3 h1 span{color:#4E7AA3}
+.c3 .photo{width:100%;height:440px;object-fit:cover;border-radius:18px;border:1px solid #DDE4EC}
+.c3 .list{margin-top:44px;display:flex;flex-direction:column;gap:22px}
+.c3 .row{display:flex;align-items:baseline;gap:18px;font-size:32px;color:#24303C;line-height:1.4}
+.c3 .row b{font-size:34px;font-weight:800;color:#4E7AA3;min-width:44px}
+.c3 .foot{margin-top:auto;border-top:1px solid #DDE4EC;padding-top:26px;font-size:24px;color:#7D8C9C;letter-spacing:.06em;display:flex;justify-content:space-between}
+<script>if(location.hash)document.body.classList.add("only");</script>
+</style>
+</head>
+<body>
+
+<div class="card c1" id="c1">
+  <div>
+    <div class="tag">给新年做的好工具</div>
+    <h1>发文件，<br><span>别再绕一圈</span></h1>
+  </div>
+  <div class="mid"><img src="../img/arlink-card-real.jpg"></div>
+  <div class="bot">
+    <div class="l">不改名 · 不压图 · 不收费<br>同一个 WiFi，直接递过去</div>
+    <div class="r">ARLink 星传</div>
+  </div>
+</div>
+
+<div class="card c2" id="c2">
+  <div>
+    <div class="tag">给新年做的好工具</div>
+    <h1>发文件，<br><span>别再绕一圈</span></h1>
+    <p>手机、电脑、平板连同一个 WiFi，直接递过去。<br>不改名、不压图、不收费。</p>
+  </div>
+  <div class="imgwrap"><img src="../img/arlink-card-real.jpg"></div>
+</div>
+
+<div class="card c3" id="c3">
+  <div class="tag">给新年做的好工具</div>
+  <h1>发文件，<br><span>别再绕一圈</span></h1>
+  <img class="photo" src="../img/arlink-card-real.jpg">
+  <div class="list">
+    <div class="row"><b>一</b><span>原样落盘，名字、结构都不动</span></div>
+    <div class="row"><b>二</b><span>也能聊天，群开关在你手上</span></div>
+    <div class="row"><b>三</b><span>同 WiFi 秒达，隔两座城市也发得动</span></div>
+  </div>
+  <div class="foot"><span>ARLink 星传 · v2.5.11</span><span>十来兆 · Mac / Win / 安卓</span></div>
+</div>
+
+</body>
+</html>

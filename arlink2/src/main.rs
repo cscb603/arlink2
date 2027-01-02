@@ -121,6 +121,10 @@ fn print_help() {
          arlink ai send   --target <key> --text <消息>\n\
          arlink ai inbox  [--since N] [--json]\n\
          arlink ai alias  --key <device_key>\n\
+         arlink ai selftest [--json]                          全能力自检\n\
+         arlink ai send-image  --target <key> --file <图片> [--name 显示名]\n\
+         arlink ai paste-image --target <key> [--name 显示名]  发送系统剪贴板里的图\n\
+         arlink ai copy [--kind text|image|file] [--text 文字] [--path 文件]\n\
          \n\
          端口约定: 8221=WebUI/HTTP API，8222=MCP(AI)，8120=TCP P2P。",
         env!("CARGO_PKG_VERSION")
@@ -204,7 +208,7 @@ fn main() -> error::Result<()> {
                 let secret = arlink2::iroh_node::load_or_create_secret(&dirs.cache)?;
                 let node_id_str = iroh::EndpointId::from(secret.public()).to_string();
                 let short = &node_id_str[node_id_str.len().saturating_sub(4)..];
-                let pre_code = format!("{}-{}", &args.device[..3].to_uppercase(), short);
+                let pre_code = format!("{}-{}", args.device[..3].to_uppercase(), short);
 
                 let api_port = arlink2::find_free_port(args.api_port.max(8221));
                 let tcp_port = arlink2::find_free_port(args.tcp_port.max(8120));
@@ -262,6 +266,14 @@ fn open_browser(url: &str) {
 }
 
 // ── AI CLI 子命令 ──
+/// 取 `--key value` 形式的参数值（支持多个别名键）。
+fn arg_opt<'a>(args: &'a [String], keys: &[&str]) -> Option<&'a str> {
+    args.iter()
+        .position(|a| keys.iter().any(|k| a == k))
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.as_str())
+}
+
 fn run_ai_cli(args: Vec<String>) {
     let default_port = 8222u16;
     let mut port = default_port;
@@ -468,9 +480,129 @@ fn run_ai_cli(args: Vec<String>) {
                     }
                 }
             }
+            "selftest" | "self-test" | "doctor" => {
+                let resp = ureq::get(&format!("{base}/selftest"))
+                    .call()
+                    .map_err(|e| format!("请求失败: {e}（ARLink 是否在运行？）"))?;
+                let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                if j["status"] == "error" {
+                    return Err(j["error"].as_str().unwrap_or("未知错误").to_string());
+                }
+                let d = &j["data"];
+                let all_ok = d["ok"].as_bool().unwrap_or(false);
+                if json_flag {
+                    println!("{}", serde_json::to_string_pretty(&j).unwrap());
+                } else {
+                    for c in d["checks"].as_array().cloned().unwrap_or_default() {
+                        let ok = c["ok"].as_bool().unwrap_or(false);
+                        println!(
+                            "  {} {:<16} {}",
+                            if ok { "✅" } else { "❌" },
+                            c["name"].as_str().unwrap_or(""),
+                            c["detail"].as_str().unwrap_or("")
+                        );
+                    }
+                    println!(
+                        "自检: {}/{} {}",
+                        d["passed"],
+                        d["total"],
+                        if all_ok { "通过" } else { "未通过" }
+                    );
+                }
+                if !all_ok {
+                    return Err("自检未全部通过".to_string());
+                }
+            }
+            "copy" | "copy_to_clipboard" => {
+                let kind = arg_opt(&body_args, &["--kind", "-k"]).unwrap_or("auto");
+                let text = arg_opt(&body_args, &["--text", "-m"]).unwrap_or("");
+                let path = arg_opt(&body_args, &["--path", "-p"]).unwrap_or("");
+                if text.is_empty() && path.is_empty() {
+                    return Err(
+                        "用法: arlink2 ai copy [--kind text|image|file] [--text 文字] [--path 文件]"
+                            .to_string(),
+                    );
+                }
+                let b = serde_json::json!({"kind": kind, "text": text, "path": path});
+                let resp = ureq::post(&format!("{base}/copy_to_clipboard"))
+                    .send_json(&b)
+                    .map_err(|e| format!("请求失败: {e}"))?;
+                let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                if j["status"] == "error" {
+                    return Err(j["error"].as_str().unwrap_or("未知错误").to_string());
+                }
+                if json_flag {
+                    println!("{}", serde_json::to_string_pretty(&j).unwrap());
+                } else {
+                    println!(
+                        "{}",
+                        j["data"]["message"].as_str().unwrap_or("已复制到剪贴板")
+                    );
+                }
+            }
+            "send-image" | "send_image" | "sendimage" => {
+                let target = arg_opt(&body_args, &["--target", "-t"]);
+                let file = arg_opt(&body_args, &["--file", "-f"])
+                    .or_else(|| arg_opt(&body_args, &["--path", "-p"]));
+                let name = arg_opt(&body_args, &["--name", "-n"]).unwrap_or("");
+                let (t, f) = match (target, file) {
+                    (Some(t), Some(f)) => (t, f),
+                    _ => {
+                        return Err(
+                            "用法: arlink2 ai send-image --target <key> --file <图片路径> [--name 显示名]"
+                                .to_string(),
+                        );
+                    }
+                };
+                let b = serde_json::json!({"target": t, "file_path": f, "name": name});
+                let resp = ureq::post(&format!("{base}/send_image"))
+                    .send_json(&b)
+                    .map_err(|e| format!("请求失败: {e}"))?;
+                let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                if j["status"] == "error" {
+                    return Err(j["error"].as_str().unwrap_or("未知错误").to_string());
+                }
+                if json_flag {
+                    println!("{}", serde_json::to_string_pretty(&j).unwrap());
+                } else {
+                    println!(
+                        "图片已发送 msg_id={} 缩略图={}",
+                        j["data"]["msg_id"], j["data"]["has_thumb"]
+                    );
+                }
+            }
+            "paste-image" | "paste_image" | "pasteimage" => {
+                let target = arg_opt(&body_args, &["--target", "-t"]);
+                let name = arg_opt(&body_args, &["--name", "-n"]).unwrap_or("");
+                let t = match target {
+                    Some(t) => t,
+                    None => {
+                        return Err(
+                            "用法: arlink2 ai paste-image --target <key> [--name 显示名]"
+                                .to_string(),
+                        );
+                    }
+                };
+                let b = serde_json::json!({"target": t, "name": name});
+                let resp = ureq::post(&format!("{base}/paste_image"))
+                    .send_json(&b)
+                    .map_err(|e| format!("请求失败: {e}"))?;
+                let j: serde_json::Value = resp.into_json().map_err(|e| format!("解析: {e}"))?;
+                if j["status"] == "error" {
+                    return Err(j["error"].as_str().unwrap_or("未知错误").to_string());
+                }
+                if json_flag {
+                    println!("{}", serde_json::to_string_pretty(&j).unwrap());
+                } else {
+                    println!(
+                        "剪贴板图片已发送 msg_id={} 缩略图={}",
+                        j["data"]["msg_id"], j["data"]["has_thumb"]
+                    );
+                }
+            }
             _ => {
                 return Err(format!(
-                    "未知子命令: {sub}。支持: send, inbox, peers, alias, agent"
+                    "未知子命令: {sub}。支持: send, inbox, peers, alias, agent, selftest, copy, send-image, paste-image"
                 ));
             }
         }
@@ -574,7 +706,6 @@ fn run_window_show(
     };
     use wry::WebViewBuilder;
 
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
     enum UserEvent {
         DragEnter,
         DragLeave,
@@ -613,26 +744,36 @@ fn run_window_show(
         .with_devtools(false)
         .with_clipboard(true);
 
-    #[cfg(not(target_os = "windows"))]
+    // v2.5.9：桌面双端统一启用原生拖拽处理器。
+    // - Windows：wry 0.58 内置 CF_HDROP / IShellItemArray，能拿到文件夹真实路径
+    //   （旧版被 #[cfg(not(windows))] 排除，DOM drop 对文件夹给不出路径 → 静默无反应）。
+    // - macOS：wry 0.58.0 修复 collect_paths，优先 readObjectsForClasses:NSURL，
+    //   兼容 public.file-url 拖拽源（0.47 只用 NSFilenamesPboardType 会取空路径）。
+    // - 返回值 true = 阻止 OS 默认行为，避免与 DOM drop 双发；空路径时返回 false，
+    //   让系统自己处理（例如拖文本到输入框）。
     let wv_builder = wv_builder.with_drag_drop_handler(move |e| {
         use wry::DragDropEvent as D;
         match e {
-            D::Enter { .. } => {
+            D::Enter { paths, .. } => {
+                tracing::info!("[drag] Enter paths={} {:?}", paths.len(), paths);
                 let _ = proxy.send_event(UserEvent::DragEnter);
+                !paths.is_empty()
             }
+            D::Over { .. } => true,
             D::Leave => {
+                tracing::info!("[drag] Leave");
                 let _ = proxy.send_event(UserEvent::DragLeave);
+                true
             }
             D::Drop { paths, .. } => {
-                let _ = proxy.send_event(UserEvent::Drop(paths));
+                tracing::info!("[drag] Drop paths={} {:?}", paths.len(), paths);
+                let _ = proxy.send_event(UserEvent::Drop(paths.clone()));
+                !paths.is_empty()
             }
-            _ => {}
+            // wry 0.58 DragDropEvent 标记为 non_exhaustive，未来变体按「不拦截」处理
+            _ => false,
         }
-        true
     });
-
-    #[cfg(target_os = "windows")]
-    let _ = proxy;
 
     let wv = wv_builder.build(&window)?;
 
@@ -656,7 +797,11 @@ fn run_window_show(
                         )
                     }
                 };
-                let _ = wv.evaluate_script(&js);
+                tracing::info!("[drag] inject js len={} {}", js.len(), js);
+                match wv.evaluate_script(&js) {
+                    Ok(_) => tracing::info!("[drag] evaluate_script ok"),
+                    Err(e) => tracing::warn!("[drag] evaluate_script failed: {e}"),
+                }
             }
             _ => {}
         }

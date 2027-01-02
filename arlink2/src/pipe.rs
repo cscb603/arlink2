@@ -105,7 +105,7 @@ impl Pipes {
     pub async fn acquire(&self) -> OwnedSemaphorePermit {
         // 出队 -> 由 pending 转为 active
         self.pending
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_sub(1))
             })
             .ok();
@@ -120,7 +120,7 @@ impl Pipes {
     /// 一个传输任务完成（成功或失败均调用）。
     pub fn finish(&self) {
         self.active
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_sub(1))
             })
             .ok();

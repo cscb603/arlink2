@@ -59,7 +59,6 @@ pub fn cache_dir(app_name: &str) -> Result<PathBuf> {
         base
     };
 
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("创建缓存目录失败: {:?}", dir))?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("创建缓存目录失败: {:?}", dir))?;
     Ok(dir)
 }
