@@ -4,29 +4,32 @@
 
 Mac · Windows · 安卓 三端互通。同一个 WiFi 下设备间直接传，原文件名不改、原图不压、不绕服务器、没有收费项目。
 
-## 这版是 v2.5.8
+## 这版是 v2.5.11
 
+- 🔔 **接收端有提示**：收到图片/文件有界面提示行，手机弹系统通知并同步相册，App 在后台也提醒
+- 📋 **直接复制到剪贴板**：图片 / 文字 / 文件气泡都有「复制」按钮，复制后可直接粘到别的 App
+- 📌 **发送状态清楚**：发送中 → ✓ 已发送 / ✗ 发送失败（含剪贴板粘贴发图）
+- 🗂 **文件夹整包寄**：拖文件夹进去 tar 打包传，对端自动还原成文件夹
 - 🖼 **发图直接出缩略图**：聊天窗里立刻看到图，原图后台稳稳送到
 - ⚡ **同 WiFi 秒达**：去掉多余握手，消息确认实测 32–84 ms，一张照片约 0.2 秒
 - 📛 **联系人式设备名**：自定义好记的名字，右键 / 长按 / ✎ 都能改，所有位置同步
 - 🔒 **隐私自己攥着**：只连你点头的设备，可拉黑、可移除，不会自动连进群组
-- 🧾 **界面更白话**：未选设备给清楚提示，菜单可滚动，反馈就地显示
 - 🆓 **永久免费**：无会员、无限速、无广告
 
 ## 技术底子
 
 - 核心用 **Rust** 编写：内存占用小、安装包十来兆、不拖机器
 - 同网段走 TCP 直连，跨网走加密 P2P 兜底，支持断点续传与文件去重
-- 内置本地 AI 助手接入能力（MCP）
+- 内置 AI 全接入：MCP / CLI / HTTP API（自检、发图、剪贴板、收件箱）
 - 自带升级校验（密码门 + SHA256）
 
 ## 下载
 
 | 平台 | 版本 | 地址 |
 |---|---|---|
-| Mac arm64 | v2.5.8 | [Releases](https://github.com/cscb603/arlink2/releases/tag/v2.5.8) |
-| Windows x64 | v2.5.8 | [Releases](https://github.com/cscb603/arlink2/releases/tag/v2.5.8) |
-| Android | v2.5.8 | [Releases](https://github.com/cscb603/arlink2/releases/tag/v2.5.8) |
+| Mac arm64 | v2.5.11 | [Releases](https://github.com/cscb603/arlink2/releases/tag/v2.5.11) |
+| Windows x64 | v2.5.11 | [Releases](https://github.com/cscb603/arlink2/releases/tag/v2.5.11) |
+| Android | v2.5.11 | [Releases](https://github.com/cscb603/arlink2/releases/tag/v2.5.11) |
 
 > Mac 首次打开：右键 → 打开（未签名应用，系统第一次会拦一下）。
 > Windows 首次打开：防火墙弹窗两个网络都勾允许。
